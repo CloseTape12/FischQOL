@@ -1134,6 +1134,8 @@ __modules["src/progression/Locations.luau"] = function()
 return {
     everturn = { position = {2365, 130, -2330}, zone = "Everturn Forest" },
     jungle = { position = {-2680, 154, -2078}, zone = "Lost Jungle" },
+    -- Live PlaceVersion 5318: Max Merchant prompt/model in Sunstone.
+    merchant = { position = {-929.869, 131.079, -1104.633}, npc = "Max Merchant" },
     merlin = { position = {-950, 222, -990}, npc = "Merlin" },
     joe = { position = {-2951, 184, 1623}, npc = "Dead Man Joe" },
     amulet = { position = {-3558, 144, 480}, zone = "Grand Reef" },
@@ -1189,6 +1191,7 @@ Settings.Defaults = {
     },
     economy = {
         buyLucky = true, buyOscar = true, buyXP = true, buyGeodes = true, sell = true,
+        sellAllFish = true, maxFishPrice = 150000, geodePurchaseAmount = 1000,
         saleNames = {"Canopy Dartfish","Frostpetal Minnow","Pollen Guppy","Rotwood Perch","Amberleaf Carp","Bloomfin Trout","Harvest Sunfish","Hoarfrost Pike","Sapflow Eel","Sunleaf Sunfish","Icebloom Koi","Petaldrift Koi","Duskbriar Gar","Glacial Bark Gar","Thicket Leviabass","Verdant Spiritfish","Floraseer Sturgeon","Glaciaseer Sturgeon","Solarseer Sturgeon","Umbraleaf Sturgeon","Captain's Goldfish","Pirate Captain's Goldfish"},
     },
     fishing = {
@@ -1239,7 +1242,7 @@ local function validateTree(patch: any, defaults: any, prefix: string, seen: any
             elseif type(value)=="number"then
                 if value~=value or math.abs(value)==math.huge then return name.." must be finite"end
                 local zeroAllowed=name=="enchantAttemptLimit"or name=="reserveCoins"or name=="geodeHourlyLimit"
-                    or name=="ui.x"or name=="ui.y"or name=="fishing.prediction"or name=="fishing.braking"or name=="fishing.deadzone"
+                    or name=="economy.maxFishPrice"or name=="ui.x"or name=="ui.y"or name=="fishing.prediction"or name=="fishing.braking"or name=="fishing.deadzone"
                 if value<0 and name~="ui.x"and name~="ui.y"or value==0 and not zeroAllowed then return name.." is out of range"end
             elseif type(value)=="string"and name~="enchanting.rods.Flimsy Rod.secondary"and name~="enchanting.rods.Tryhard Rod.secondary"then
                 if not value:find("%S")or #value>200 then return name.." must be a non-empty string (up to 200 bytes)"end
@@ -1303,6 +1306,7 @@ function Settings.validate(patch: any): string?
             if not table.find({"Enchant Relic","Exalted Relic","Cosmic Relic"},relic)then return "Unsupported relic: "..relic end
         end
     end
+    if values.economy.geodePurchaseAmount%1~=0 or values.economy.geodePurchaseAmount>1000 then return "economy.geodePurchaseAmount must be an integer in 1..1000"end
     local finalName=values.bait.finalBait
     if finalName=="Garbage"or finalName=="None"or finalName=="Tryhard Worm"then return "Final bait must be a usable non-quest bait"end
     return nil
@@ -1584,6 +1588,87 @@ return QuestState
 
 end
 
+__modules["src/progression/SalesPolicy.luau"] = function()
+--!strict
+local Sales={}
+local function finite(value: any): boolean
+    return type(value)=="number"and value==value and math.abs(value)<math.huge
+end
+function Sales.IsFish(item: any,definition: any,rarity: any?): boolean
+    if type(item)~="table"or type(item.name)~="string"or type(definition)~="table"then return false end
+    local name: string=item.name
+    return not definition.NonFish and not definition.IsCrate and definition.Rarity~="Relic"
+        and not(rarity and rarity.NonFish)and not name:match("Relic$")and not name:match("Totem$")
+end
+-- Arithmetic from the observed shared.modules.fishing.SellFish, without invoking its sale routine.
+function Sales.UnitPrice(item: any,definition: any,context: any): number?
+    if not Sales.IsFish(item,definition)then return nil end
+    local sub=item.sub or{}
+    local pool=definition.WeightPool
+    if not pool or not finite(pool[2])or pool[2]<=0 or not finite(definition.Price)or definition.Price<0 then return nil end
+    local weight=sub.Weight
+    if weight==nil and finite(pool[1])then weight=pool[1]/10 end
+    if not finite(weight)or weight<0 then return nil end
+    local value=math.ceil(weight/(pool[2]/10)*definition.Price)
+    if sub.Shiny then value*=1.85 end
+    if sub.Sparkling then value*=1.85 end
+    local attributes=context.attributes or{}
+    for _,name in {"Alpha","Possessed"}do
+        if name=="Possessed"and sub.Glitched then value=0 end
+        if sub[name]then
+            local attribute=attributes[name]
+            if not attribute or not finite(attribute.PriceMultiply)or attribute.PriceMultiply<0 then return nil end
+            value*=attribute.PriceMultiply
+        end
+    end
+    if sub.Mutation then
+        local mutation=(context.mutations or{})[sub.Mutation]
+        if not mutation then return nil end
+        if sub.Mutation=="Seasonal"then
+            local season: any=sub.Season
+            if type(season)~="string"and season~=nil then
+                local ok,v=pcall(function()return season.Value end)
+                if not ok then return nil end
+                season=v
+            end
+            local multipliers: {[string]: number}={Spring=4.5,Summer=1,Autumn=4,Winter=2.5}
+            if type(season)~="string"then return nil end
+            if not multipliers[season]then return nil end
+            value*=multipliers[season]
+        else
+            if not finite(mutation.PriceMultiply)or mutation.PriceMultiply<0 then return nil end
+            value*=mutation.PriceMultiply
+        end
+    end
+    local server=if definition.BuyMult then 1 else(context.serverMultiplier or 1)
+    local bonus=context.currencyBonus or 0
+    if not finite(server)or server<0 or not finite(bonus)or bonus<0 then return nil end
+    local result=math.ceil(value*server*(1+bonus))
+    return if finite(result)and result>=0 then result else nil
+end
+function Sales.CurrencyBonus(effects: any,now: number): number
+    local bonus=0
+    for _,effect in effects or{}do
+        if effect.Id=="Currency"and(not effect.EndTime or effect.EndTime>now)and effect.Data
+            and finite(effect.Data.BoostValue)and effect.Data.BoostValue>0 then bonus+=effect.Data.BoostValue end
+    end
+    return bonus
+end
+function Sales.Allowed(item: any,options: any,context: any): boolean
+    local definition=context and context.definition
+    if not Sales.IsFish(item,definition,context and context.rarity)then return false end
+    local sub=item.sub or{}
+    if sub.Favourited or sub.Stack~=nil and(not finite(sub.Stack)or sub.Stack<=0 or sub.Stack%1~=0)then return false end
+    if not context.filters or context.filters[definition.Rarity]~=true then return false end
+    if not options.sellAllFish and not table.find(options.saleNames,item.name)then return false end
+    local price=context.unitPrice
+    if not finite(price)or price<0 then return false end
+    return options.maxFishPrice==0 or price<=options.maxFishPrice
+end
+return Sales
+
+end
+
 __modules["src/progression/Client.luau"] = function()
 --!strict
 local Tasks = __require("src/core/Task.luau")
@@ -1592,6 +1677,7 @@ local Tables=__require("src/core/Table.luau")
 local QuestState=__require("src/progression/QuestState.luau")
 local Locations: any = __require("src/progression/Locations.luau")
 local Policy=__require("src/progression/EnchantPolicy.luau")
+local Sales=__require("src/progression/SalesPolicy.luau")
 local Client = {}
 Client.__index = Client
 
@@ -1887,6 +1973,8 @@ function Client.Observe(self: any, scope: any, token: any): any
         selectedRod=equip.value.selectedRod,heldRod=equip.value.heldRod,selectedBait=equip.value.selectedBait,
         inventory = dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}, sunstone = sunstone,questStates=questStates,
         enchantDefinitions=enchantDefinitions,cosmicPickupAvailable=cosmicPickupAvailable,
+        saleFilters=data.Settings and data.Settings.autosell,
+        currencyBonus=Sales.CurrencyBonus(status._replicator.Data,self.workspace:GetServerTimeNow()),
         mineTokens=(self.sdk.Paths.stats(self.rt):FindFirstChild("minetokens")or{Value=0}).Value,
     })
 end
@@ -2660,45 +2748,70 @@ __modules["src/progression/Economy.luau"] = function()
 --!strict
 local Tasks=__require("src/core/Task.luau")
 local Settings=__require("src/progression/Settings.luau")
+local Sales=__require("src/progression/SalesPolicy.luau")
 local Economy={}
 Economy.__index=Economy
--- These catches are regular Everturn fish, not quest submissions. Unknown inventory is protected.
-local saleNames=Settings.Defaults.economy.saleNames
 function Economy.new(client: any,dialogue: any,purchases: any): any return setmetatable({client=client,dialogue=dialogue,purchases=purchases},Economy)end
-function Economy.saleCandidate(item: any,options: any?): boolean
-    return type(item)=="table"and table.find(if options then options.economy.saleNames else saleNames,item.name)~=nil and not(item.sub and item.sub.Favourited)
+function Economy.saleCandidate(item: any,options: any?,context: any?): boolean
+    return Sales.Allowed(item,(options or Settings.Defaults).economy,context)
 end
-
+function Economy.SaleContext(self: any,snapshot: any,scope: any,token: any): any
+    local c=self.client
+    assert(type(snapshot.saleFilters)=="table","SALE_FILTERS_NOT_READY")
+    local fish=c:Module({"shared","modules","library","fish"},scope,token)
+    local rarities=c:Module({"shared","modules","library","rarities"},scope,token).Rarities
+    local attributes=c:Module({"shared","modules","library","attributes"},scope,token).byName
+    local mutations=c:Module({"shared","modules","fishing","mutations"},scope,token).Mutations
+    local cache=c:Module({"packages","Cache"},scope,token)
+    local multiplier=c:ReadCall(scope,token,"sale server multiplier",function()
+        local boost=cache:Get("ServerBoost")
+        return if boost then boost:Get("C$")or 1 else 1
+    end)
+    return{fish=fish,rarities=rarities,filters=snapshot.saleFilters,
+        price={attributes=attributes,mutations=mutations,serverMultiplier=multiplier,currencyBonus=snapshot.currencyBonus or 0}}
+end
+function Economy.Quote(self: any,item: any,context: any): any
+    local definition=context.fish[item.name]
+    if not definition then return nil end
+    local info={definition=definition,rarity=context.rarities[definition.Rarity],filters=context.filters,
+        unitPrice=Sales.UnitPrice(item,definition,context.price)}
+    return if Economy.saleCandidate(item,self.client.options,info)then info else nil
+end
+function Economy.Merchant(self: any,scope: any,token: any): any
+    local c=self.client
+    local function nearest(): any
+        local merchants=c.workspace.world.npcs:FindFirstChild("Merchants")
+        if not merchants then return nil end
+        local closest,distance=nil,math.huge
+        for _,model in merchants:GetChildren()do
+            if model:IsA("Model")and model:FindFirstChildWhichIsA("ProximityPrompt",true)then
+                local d=(model:GetPivot().Position-c:Root().Position).Magnitude
+                if d<distance then closest=model;distance=d end
+            end
+        end
+        return closest
+    end
+    local merchant=nearest()
+    if not merchant then
+        c:Region("merchant",scope,token)
+        local loaded=Tasks.waitUntil(c.rt,nearest,8,token)
+        assert(loaded.ok,"MERCHANT_NOT_STREAMED")
+        merchant=loaded.value
+    end
+    return merchant
+end
 function Economy.Sell(self: any,scope: any,token: any): any
     local c=self.client
     if not c.options.economy.sell then return{sold=0,reason="Sales disabled"}end
     local s=c:Observe(scope,token)
+    local context=self:SaleContext(s,scope,token)
     local ids={}
-    for id,item in s.inventory do if Economy.saleCandidate(item,c.options)then table.insert(ids,id)end end
+    for id,item in s.inventory do if self:Quote(item,context)then table.insert(ids,id)end end
     table.sort(ids)
-    if#ids==0 then c.catches=0;self.saleRemaining=nil;return {sold=0,reason="No whitelisted catch; unknown items remain protected"}end
-    self.saleRemaining=self.saleRemaining or c.options.sellAfterCatches
-    local function nearest(): (any,any)
-        local merchants=c.workspace.world.npcs:FindFirstChild("Merchants")
-        if not merchants then return nil,nil end
-        local closest,distance=nil,nil
-        for _,model in merchants:GetChildren()do
-            if model:IsA("Model")and model:FindFirstChildWhichIsA("ProximityPrompt",true)then
-                local d=(model:GetPivot().Position-c:Root().Position).Magnitude
-                if not distance or d<distance then closest=model;distance=d end
-            end
-        end
-        return closest,distance
-    end
-    local closest,distance=nearest()
-    if not closest or distance>25 then
-        c:Region("merlin",scope,token)
-        closest,distance=nearest()
-    end
-    assert(closest,"MERCHANT_NOT_STREAMED")
-    -- Already in the merchant's region. Reopening the dialog must not teleport
-    -- back to Merlin between individual sales.
-    self.dialogue:Open(closest.Name,"merlin",scope,token,true)
+    if#ids==0 then c.catches=0;return{sold=0,reason="No fish allowed by rarity, favourites and price filters"}end
+    local merchant=self:Merchant(scope,token)
+    -- Open/Prompt travels directly to the chosen merchant, with no Merlin waypoint.
+    self.dialogue:Open(merchant.Name,"merchant",scope,token,true)
     local packet=self.dialogue.packet
     local sellRemote=nil
     for _,node in packet.config.dialog do
@@ -2707,54 +2820,72 @@ function Economy.Sell(self: any,scope: any,token: any): any
         end
     end
     assert(sellRemote and sellRemote:IsA("RemoteFunction"),"HELD_ITEM_SALE_CONTRACT_CHANGED")
-    local id=ids[1]
-    local item=s.inventory[id]
-    c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
-    local inventory=c:Module({"client","legacyControllers","InventoryController"},scope,token)
-    local held=Tasks.waitUntil(c.rt,function()return inventory.EquippedItemId==id end,6,token)
-    assert(held.ok,"SALE_ITEM_NOT_HELD")
-    local current=c:Observe(scope,token)
-    assert(current.inventory[id]and current.inventory[id].name==item.name and Economy.saleCandidate(current.inventory[id],c.options),"SALE_ITEM_CHANGED")
-    local count=item.sub and item.sub.Stack or 1
-    c.transactions:Begin({kind="sell",name=item.name,id=id,count=count,balance=current.money},current)
-    -- Dialog.OptionPress invokes choice.run with the captured NPC entity table.
-    -- This is the held-item sale only: inventory/storage bulk sales are never used.
-    local accepted=c:Invoke(scope,token,sellRemote,packet.entity)
-    if accepted==false then c.transactions:Complete();error("SALE_REJECTED")end
-    local confirmed=Tasks.waitUntil(c.rt,function()
-        local now=c:Observe(scope,token)
-        local remaining=now.inventory[id]
-        return(not remaining or(remaining.sub and remaining.sub.Stack or 1)<count)and now.money>current.money
-    end,8,token)
-    assert(confirmed.ok,"HELD_ITEM_SALE_NOT_CONFIRMED")
-    c.transactions:Complete()
-    local after=c:Observe(scope,token)
-    self.saleRemaining-=1
-    c.catches=if#ids>1 and self.saleRemaining>0 then c.options.sellAfterCatches else 0
-    local remaining=if c.catches>0 then self.saleRemaining else 0
-    if c.catches==0 then self.saleRemaining=nil end
-    return {sold=item.name,earned=after.money-current.money,batchRemaining=remaining}
+    local sold,earned=0,0
+    for _,id in ids do
+        -- Process the initial inventory only; cancellation and server confirmation bound every step.
+        local remaining=s.inventory[id].sub and s.inventory[id].sub.Stack or 1
+        while remaining>0 do
+            assert(not token.Cancelled,"CANCELLED")
+            local current=c:Observe(scope,token)
+            local item=current.inventory[id]
+            local quote=item and self:Quote(item,self:SaleContext(current,scope,token))
+            if not quote then break end
+            c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
+            local inventory=c:Module({"client","legacyControllers","InventoryController"},scope,token)
+            local held=Tasks.waitUntil(c.rt,function()return inventory.EquippedItemId==id end,6,token)
+            assert(held.ok,"SALE_ITEM_NOT_HELD")
+            current=c:Observe(scope,token)
+            item=current.inventory[id]
+            quote=item and self:Quote(item,self:SaleContext(current,scope,token))
+            if not quote then break end
+            local count=item.sub and item.sub.Stack or 1
+            c.transactions:Begin({kind="sell",name=item.name,id=id,count=count,balance=current.money,quotedPrice=quote.unitPrice},current)
+            local accepted=c:Invoke(scope,token,sellRemote,packet.entity)
+            if accepted==false then c.transactions:Complete();error("SALE_REJECTED")end
+            local after: any=nil
+            local confirmed=Tasks.waitUntil(c.rt,function()
+                after=c:Observe(scope,token)
+                local rest=after.inventory[id]
+                return(not rest or(rest.sub and rest.sub.Stack or 1)<count)
+                    and(if quote.unitPrice==0 then after.money>=current.money else after.money>current.money)
+            end,8,token)
+            assert(confirmed.ok,"HELD_ITEM_SALE_NOT_CONFIRMED")
+            c.transactions:Complete()
+            local rest=after.inventory[id]
+            local changed=count-(if rest then rest.sub and rest.sub.Stack or 1 else 0)
+            remaining-=changed;sold+=changed;earned+=after.money-current.money
+        end
+    end
+    c.catches=0
+    return{sold=sold,earned=earned,batchRemaining=0}
 end
-
+local function ownedGeode(inventory: any): boolean
+    for _,item in inventory do
+        if item.name=="Coral Geode"and not(item.sub and item.sub.Favourited)and(item.sub and item.sub.Stack or 1)>0 then return true end
+    end
+    return false
+end
 function Economy.Seasonal(self: any,bait: string,scope: any,token: any): any
     local c=self.client
     local s=c:Observe(scope,token)
-    if(s.baits[bait]or 0)>0 then return {available=true}end
-    if not c.options.economy.buyGeodes then return{waiting=c.options.baitRetryDelay,reason="Geode purchases disabled"}end
-    if s.money<300+c.options.reserveCoins then return {waiting=c.options.baitRetryDelay,reason="Insufficient money for Coral Geode; use owned non-Garbage bait"}end
+    if(s.baits[bait]or 0)>0 then return{available=true}end
+    local owned=ownedGeode(s.inventory)
+    if not owned and not c.options.economy.buyGeodes then return{waiting=c.options.baitRetryDelay,reason="Geode purchases disabled"}end
+    if not owned and s.money<300+c.options.reserveCoins then return{waiting=c.options.baitRetryDelay,reason="Insufficient money for Coral Geode"}end
     self.purchases:OpenGeode(scope,token)
-    return {waiting=c.options.baitRetryDelay,reason="Opened one Coral Geode; reevaluate bait without repeated spending"}
+    return{waiting=c.options.baitRetryDelay,reason="Opened one Coral Geode; reevaluate seasonal bait"}
 end
-
 function Economy.Truffle(self: any,scope: any,token: any): any
     local c=self.client
     local s=c:Observe(scope,token)
     local bait=c.options.bait.finalBait
-    if(s.baits[bait]or 0)>=c.options.bait.finalMinimum then return {available=true}end
+    if(s.baits[bait]or 0)>=c.options.bait.finalMinimum then return{available=true}end
     if bait~="Truffle Worm"then return{waiting=c.options.baitRetryDelay,reason="Waiting for configured final bait: "..bait}end
-    if not c.options.economy.buyGeodes then return{waiting=c.options.baitRetryDelay,reason="Geode purchases disabled; waiting for final bait"}end
-    if s.money<300+c.options.reserveCoins then return {waiting=c.options.baitRetryDelay,reason="Truffle Worm unavailable and balance below reserve"}end
-    return self.purchases:OpenGeode(scope,token)
+    local owned=ownedGeode(s.inventory)
+    if not owned and not c.options.economy.buyGeodes then return{waiting=c.options.baitRetryDelay,reason="Geode purchases disabled; waiting for final bait"}end
+    local amount=math.min(c.options.economy.geodePurchaseAmount,math.floor((s.money-c.options.reserveCoins)/300))
+    if amount<1 and not owned then return{waiting=c.options.baitRetryDelay,reason="Truffle Worm unavailable and balance below reserve"}end
+    return self.purchases:OpenGeode(scope,token,math.max(1,amount))
 end
 return Economy
 
@@ -2772,15 +2903,19 @@ function Purchases.count(items: any,name: string): number
     for _,item in items do if item.name==name then count+=item.sub and item.sub.Stack or 1 end end
     return count
 end
-function Purchases.matchesQuestion(question: string,item: string,price: number?): boolean
-    if not price then return question=="Open x1 ["..item.."]?"end
+function Purchases.matchesQuestion(question: string,item: string,price: number?,amount: number?): boolean
+    local quantity=amount or 1
+    if not price then return quantity==1 and question=="Open x1 ["..item.."]?"end
     local text=question:gsub(",","")
     local tail="["..item.."] for "..tostring(price).." C$?"
-    return text=="Are you sure you would like to purchase "..tail
-        or text=="Are you sure you would like to purchase x1 "..tail
+    return(quantity==1 and text=="Are you sure you would like to purchase "..tail)
+        or text=="Are you sure you would like to purchase x"..tostring(quantity).." "..tail
 end
-function Purchases.Confirm(self: any,item: string,price: number?,scope: any,token: any,beforeConfirm: (() -> ())?)
+function Purchases.Confirm(self: any,item: string,price: number?,scope: any,token: any,beforeConfirm: (() -> ())?,amount: number?)
     local c=self.client
+    local quantity=amount or 1
+    assert(quantity%1==0 and quantity>=1 and quantity<=1000,"INVALID_PURCHASE_AMOUNT")
+    assert(price~=nil or quantity==1,"BULK_OPEN_NOT_SUPPORTED")
     local found=Tasks.waitUntil(c.rt,function()
         local gui=c.player:FindFirstChild("PlayerGui")
         local over=gui and gui:FindFirstChild("over")
@@ -2790,68 +2925,99 @@ function Purchases.Confirm(self: any,item: string,price: number?,scope: any,toke
     end,5,token)
     assert(found.ok,"CONFIRMATION_NOT_SHOWN: "..item)
     local prompt=found.value
-    local question=prompt:FindFirstChild("question")
-    assert(question and question:IsA("TextLabel"),"CONFIRMATION_SCHEMA_CHANGED")
-    local amount=prompt:FindFirstChild("amount")
-    if amount and amount:IsA("TextBox")then amount.Text="1";c:Sleep(token,0.05)end
-    assert(Purchases.matchesQuestion(question.Text,item,price),"UNEXPECTED_TRANSACTION: "..question.Text)
-    if not price then
-        local mode=prompt:FindFirstChild("openMode")
-        assert(not mode or not mode.Visible or mode.Text=="Opening: Held Only","OPEN_MODE_MUST_BE_HELD_ONLY")
-    end
-    local confirm=prompt:FindFirstChild("confirm")
-    assert(confirm and confirm:IsA("GuiButton"),"CONFIRM_BUTTON_UNAVAILABLE")
     local fire: any=c.env.firesignal
     assert(type(fire)=="function","UNSUPPORTED: confirmation signal")
     scope:Add(function()
         local deny=prompt.Parent and prompt:FindFirstChild("deny")
         if deny and deny:IsA("GuiButton")then GameCall.call(c.env,fire,deny.Activated)end
     end)
+    local question=prompt:FindFirstChild("question")
+    assert(question and question:IsA("TextLabel"),"CONFIRMATION_SCHEMA_CHANGED")
+    local input=prompt:FindFirstChild("amount")
+    if quantity>1 then assert(input and input:IsA("TextBox")and input.Visible,"BULK_AMOUNT_INPUT_UNAVAILABLE")end
+    if input and input:IsA("TextBox")then input.Text=tostring(quantity)end
+    local matched=Tasks.waitUntil(c.rt,function()
+        return Purchases.matchesQuestion(question.Text,item,price,quantity)
+            and(not input or not input:IsA("TextBox")or tonumber(input.Text)==quantity)
+    end,2,token,0.05)
+    assert(matched.ok,"UNEXPECTED_TRANSACTION: "..question.Text)
+    if not price then
+        local mode=prompt:FindFirstChild("openMode")
+        assert(not mode or not mode.Visible or mode.Text=="Opening: Held Only","OPEN_MODE_MUST_BE_HELD_ONLY")
+    end
+    local confirm=prompt:FindFirstChild("confirm")
+    assert(confirm and confirm:IsA("GuiButton"),"CONFIRM_BUTTON_UNAVAILABLE")
+    assert(not token.Cancelled,"CANCELLED")
     if beforeConfirm then beforeConfirm()end
+    assert(not token.Cancelled,"CANCELLED")
+    assert(Purchases.matchesQuestion(question.Text,item,price,quantity)
+        and(not input or not input:IsA("TextBox")or tonumber(input.Text)==quantity),"PURCHASE_CHANGED_BEFORE_CONFIRM")
     GameCall.call(c.env,fire,confirm.Activated)
     c:Sleep(token,0.7)
 end
-function Purchases.Buy(self: any,name: string,region: string,price: number,scope: any,token: any,reserve: number?)
+function Purchases.Buy(self: any,name: string,region: string,price: number,scope: any,token: any,reserve: number?,amount: number?)
     local c=self.client
+    local quantity=amount or 1
+    assert(quantity%1==0 and quantity>=1 and quantity<=1000,"INVALID_PURCHASE_AMOUNT")
+    assert(quantity==1 or name=="Coral Geode","BULK_PURCHASE_ITEM_NOT_SUPPORTED")
+    local total=price*quantity
     local before=c:Observe(scope,token)
-    assert(before.money>=price+(if reserve~=nil then reserve else c.options.reserveCoins),"INSUFFICIENT_CURRENCY: reserve protected")
-    c:Region(region,scope,token)
-    local target,distance=nil,nil
-    for _,object in c.workspace.world.interactables:GetChildren()do
-        if object.Name==name then
-            local prompt=object:FindFirstChildWhichIsA("ProximityPrompt",true)
-            local d=(object:GetPivot().Position-c:Root().Position).Magnitude
-            if prompt and(not distance or d<distance)then target=object;distance=d end
+    assert(before.money>=total+(if reserve~=nil then reserve else c.options.reserveCoins),"INSUFFICIENT_CURRENCY: reserve protected")
+    local function findTarget(): any
+        local target,distance=nil,math.huge
+        for _,object in c.workspace.world.interactables:GetChildren()do
+            if object.Name==name then
+                local prompt=object:FindFirstChildWhichIsA("ProximityPrompt",true)
+                local d=(object:GetPivot().Position-c:Root().Position).Magnitude
+                if prompt and d<distance then target=object;distance=d end
+            end
         end
+        return target
     end
+    local target=findTarget()
+    if not target then c:Region(region,scope,token);target=findTarget()end
     assert(target,"PURCHASE_ITEM_NOT_STREAMED: "..name)
-    c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
-    self:Confirm(name,price,scope,token,function()
-        c.transactions:Begin({kind="purchase",name=name,price=price,count=Purchases.count(before.inventory,name),owned=before.rods[name]~=nil},before)
-    end)
+    local gui=c.player:FindFirstChild("PlayerGui")
+    local over=gui and gui:FindFirstChild("over")
+    assert(not(over and over:FindFirstChild("prompt")),"PURCHASE_PROMPT_ALREADY_OPEN")
+    local humanoid=c.player.Character and c.player.Character:FindFirstChildOfClass("Humanoid")
+    if humanoid and type(humanoid.UnequipTools)=="function"then GameCall.call(c.env,humanoid.UnequipTools,humanoid)end
+    c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token,true)
+    self:Confirm(name,total,scope,token,function()
+        c.transactions:Begin({kind="purchase",name=name,price=total,amount=quantity,
+            count=Purchases.count(before.inventory,name),owned=before.rods[name]~=nil},before)
+    end,quantity)
     local confirmed=Tasks.waitUntil(c.rt,function()
         local s=c:Observe(scope,token)
-        return s.rods[name]~=nil and before.rods[name]==nil or Purchases.count(s.inventory,name)>Purchases.count(before.inventory,name)
+        return s.rods[name]~=nil and before.rods[name]==nil
+            or Purchases.count(s.inventory,name)>=Purchases.count(before.inventory,name)+quantity
     end,8,token)
     assert(confirmed.ok,"PURCHASE_NOT_CONFIRMED: "..name)
     c.transactions:Complete()
 end
-function Purchases.OpenGeode(self: any,scope: any,token: any): any
+local function geode(inventory: any): (any,any)
+    for id,item in inventory do
+        if item.name=="Coral Geode"and not(item.sub and item.sub.Favourited)and(item.sub and item.sub.Stack or 1)>0 then return id,item end
+    end
+    return nil,nil
+end
+function Purchases.OpenGeode(self: any,scope: any,token: any,amount: number?): any
     local c=self.client
     local s=c:Observe(scope,token)
-    local id,item=nil,nil
-    for key,value in s.inventory do if value.name=="Coral Geode"and not(value.sub and value.sub.Favourited)then id=key;item=value;break end end
+    local id,item=geode(s.inventory)
     if not id then
         assert(c.options.economy.buyGeodes,"GEODE_PURCHASE_DISABLED")
-        self:Buy("Coral Geode","geode",300,scope,token)
-        s=c:Observe(scope,token)
-        for key,value in s.inventory do if value.name=="Coral Geode"and not(value.sub and value.sub.Favourited)then id=key;item=value;break end end
+        self:Buy("Coral Geode","geode",300,scope,token,nil,amount or 1)
+        s=c:Observe(scope,token);id,item=geode(s.inventory)
     end
     assert(id and item,"GEODE_NOT_REPLICATED")
     local before=item.sub and item.sub.Stack or 1
     c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
     local equipped=Tasks.waitUntil(c.rt,function()return c.player.Character and c.player.Character:FindFirstChild("Coral Geode")end,6,token)
     assert(equipped.ok,"GEODE_TOOL_NOT_REPLICATED")
+    local gui=c.player:FindFirstChild("PlayerGui")
+    local over=gui and gui:FindFirstChild("over")
+    assert(not(over and over:FindFirstChild("prompt")),"OPEN_PROMPT_ALREADY_OPEN")
     local activation=scope:Child()
     local activationError=nil
     Tasks.spawn(c.rt,activation,function()GameCall.call(c.env,equipped.value.Activate,equipped.value)end,function(err)activationError=err end)
@@ -2866,7 +3032,7 @@ function Purchases.OpenGeode(self: any,scope: any,token: any): any
     activation:Destroy()
     assert(consumed.ok,"GEODE_OPEN_NOT_CONFIRMED")
     c.transactions:Complete()
-    return {opened=1}
+    return{opened=1}
 end
 return Purchases
 
@@ -2900,6 +3066,8 @@ function Store.decode(envelope: any,userId: number): (any,string?)
             if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.kind~="xpBoost"and(type(p.name)~="string"or type(p.count)~="number"or p.count<0 or p.count~=p.count or p.count==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if(p.kind=="open"or p.kind=="sell")and type(p.id)~="string"then return nil,"SAVE_TRANSACTION_INVALID"end
+            if p.amount~=nil and(type(p.amount)~="number"or p.amount~=p.amount or p.amount<1 or p.amount%1~=0 or p.amount==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if p.quotedPrice~=nil and(type(p.quotedPrice)~="number"or p.quotedPrice~=p.quotedPrice or p.quotedPrice<0 or p.quotedPrice==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.kind=="sell"and(type(p.balance)~="number"or p.balance~=p.balance or p.balance<0 or p.balance==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
         end
     end
@@ -2957,7 +3125,7 @@ function Transactions.Reconcile(self: any,s: any): boolean
     if not p then return true end
     local confirmed=false
     if p.kind=="purchase"then
-        confirmed=(s.rods[p.name]~=nil and not p.owned)or count(s.inventory,p.name)>(p.count or 0)
+        confirmed=(s.rods[p.name]~=nil and not p.owned)or count(s.inventory,p.name)>=(p.count or 0)+(p.amount or 1)
     elseif p.kind=="open"then
         local item=s.inventory[p.id]
         confirmed=not item or(item.sub and item.sub.Stack or 1)<p.count
@@ -2966,7 +3134,7 @@ function Transactions.Reconcile(self: any,s: any): boolean
     elseif p.kind=="xpBoost"then confirmed=s.xpBoostRemaining>0 end
     if p.kind=="sell"then
         local item=s.inventory[p.id]
-        confirmed=(not item or(item.sub and item.sub.Stack or 1)<p.count)and s.money>p.balance
+        confirmed=(not item or(item.sub and item.sub.Stack or 1)<p.count)and(if p.quotedPrice==0 then s.money>=p.balance else s.money>p.balance)
     end
     if p.kind=="token"then confirmed=(s.mineTokens or 0)>p.count end
     if confirmed then self.data.pending=nil;self:Save();return true end
