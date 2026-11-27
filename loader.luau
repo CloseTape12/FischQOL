@@ -1147,7 +1147,7 @@ return {
     rored = { position = {-1921, 262, 119}, npc = "RoRed" },
     moosewood = { position = {388, 135, 222}, zone = "Moosewood" },
     freshwater = { position = {-2425,135,1555}, zone = "Forsaken Shores" },
-    oscar = { position = {256,-393,3525}, zone = "Oscar's Locker" },
+    oscar = { position = {272.227,-388.657,3405.408}, zone = "Oscar's Locker" },
     altar = { position = {20,160,-1040}, zone = "Sovereignty Mines" },
     -- Live PlaceVersion 5316: solid floor raycast beside EnchantAltar.Core.
     altarRoom = { position = {1310.547,-805.427,-72.730}, zone = "Enchant Room" },
@@ -2604,11 +2604,79 @@ return Merlin
 
 end
 
+__modules["src/progression/OscarAmulet.luau"] = function()
+--!strict
+local Tasks=__require("src/core/Task.luau")
+local GameCall=__require("src/progression/GameCall.luau")
+local Amulet={}
+local names={"Deepsea Amulet","Amulet"}
+
+local function find(parent: any): any
+    if not parent then return nil end
+    for _,name in names do
+        local tool=parent:FindFirstChild(name)
+        if tool and tool:IsA("Tool")then return tool end
+    end
+    return nil
+end
+
+function Amulet.Held(client: any): any
+    return find(client.player.Character)
+end
+
+function Amulet.Hold(client: any,scope: any,token: any): any
+    assert(not scope:IsClosed(),"CANCELLED")
+    local requestedTool,requestedHumanoid=nil,nil
+    local ready=Tasks.waitUntil(client.rt,function()
+        local character=client.player.Character
+        local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or humanoid.Health<=0 then return nil end
+        local held=Amulet.Held(client)
+        if held then return held end
+        local tool=find(client.player:FindFirstChild("Backpack"))
+        if tool and(tool~=requestedTool or humanoid~=requestedHumanoid)then
+            requestedTool,requestedHumanoid=tool,humanoid
+            GameCall.call(client.env,humanoid.EquipTool,humanoid,tool)
+        end
+        return Amulet.Held(client)
+    end,6,token,0.05)
+    assert(ready.ok,"OSCAR_AMULET_NOT_HELD")
+    return ready.value
+end
+
+function Amulet.IsEquipped(client: any): boolean
+    local character=client.player.Character
+    local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+    return character~=nil and humanoid~=nil and humanoid.Health>0 and character:GetAttribute("DefAmulet")==true
+end
+
+function Amulet.Equip(client: any,scope: any,token: any)
+    assert(not scope:IsClosed()and not token.Cancelled,"CANCELLED")
+    if Amulet.IsEquipped(client)then return end
+    local tool=Amulet.Hold(client,scope,token)
+    local activation=scope:Child()
+    local activationError: any=nil
+    Tasks.spawn(client.rt,activation,function()
+        GameCall.call(client.env,tool.Activate,tool)
+    end,function(err)activationError=err end)
+    local ready=Tasks.waitUntil(client.rt,function()
+        assert(activationError==nil,tostring(activationError))
+        return Amulet.IsEquipped(client)
+    end,6,token,0.05)
+    activation:Destroy()
+    assert(ready.ok,"OSCAR_AMULET_NOT_EQUIPPED")
+end
+
+return Amulet
+
+end
+
 __modules["src/progression/Quests.luau"] = function()
 --!strict
 local Tasks=__require("src/core/Task.luau")
 local Locations=__require("src/progression/Locations.luau")
 local Policy=__require("src/progression/EnchantPolicy.luau")
+local Amulet=__require("src/progression/OscarAmulet.luau")
 local Quests={}
 Quests.__index=Quests
 function Quests.new(client: any,dialogue: any,fishing: any,purchases: any,enchanting: any,boat: any?): any return setmetatable({client=client,dialogue=dialogue,fishing=fishing,purchases=purchases,enchanting=enchanting,boat=boat},Quests)end
@@ -2635,7 +2703,7 @@ function Quests.Oscar(self: any,scope: any,token: any): any
         assert(c:Observe(scope,token).questStates.DeadMansTale.started,"JOE_QUEST_NOT_ACCEPTED: "..result)
         return {accepted="DeadMansTale"}
     end
-    if not s.quests.Cache.DeadMansTale1 then
+    if not quest.claimed and not s.quests.Cache.DeadMansTale1 then
         c:Region("amulet",scope,token)
         local found=nil
         for _,object in c.env.game:GetService("CollectionService"):GetTagged("OscarAmulet")do
@@ -2655,16 +2723,14 @@ function Quests.Oscar(self: any,scope: any,token: any): any
         assert(acquired.ok,"AMULET_ACQUISITION_NOT_CONFIRMED")
         return {acquired="Amulet"}
     end
-    if not s.quests.Cache.DeadMansTale2 or not quest.claimed then
+    if not quest.claimed then
+        Amulet.Hold(c,scope,token)
         d:Open("Dead Man Joe","joe",scope,token)
         local result=d:Run(choices,scope,token,60,{done=function()return c:Observe(scope,token).questStates.DeadMansTale.claimed end})
         assert(c:Observe(scope,token).questStates.DeadMansTale.claimed,"JOE_TURNIN_NOT_CONFIRMED: "..result)
         return {completed="DeadMansTale"}
     end
-    local amulet=c.player.Backpack:FindFirstChild("Amulet")or c.player.Backpack:FindFirstChild("Deepsea Amulet")
-    if amulet then c.player.Character:FindFirstChildOfClass("Humanoid"):EquipTool(amulet)end
-    local held=c.player.Character:FindFirstChild("Amulet")or c.player.Character:FindFirstChild("Deepsea Amulet")
-    assert(held,"OSCAR_AMULET_NOT_HELD")
+    Amulet.Equip(c,scope,token)
     assert(s.level>=250 and s.money>=2500000,"OSCAR_REQUIREMENTS_NOT_MET")
     assert(c.options.economy.buyOscar,"OSCAR_PURCHASE_DISABLED")
     self.purchases:Buy("Great Rod of Oscar","oscar",2500000,scope,token,0)
@@ -2900,6 +2966,7 @@ __modules["src/progression/Purchases.luau"] = function()
 --!strict
 local Tasks=__require("src/core/Task.luau")
 local GameCall=__require("src/progression/GameCall.luau")
+local Amulet=__require("src/progression/OscarAmulet.luau")
 local Purchases={}
 Purchases.__index=Purchases
 function Purchases.new(client: any): any return setmetatable({client=client},Purchases)end
@@ -2968,27 +3035,48 @@ function Purchases.Buy(self: any,name: string,region: string,price: number,scope
     local total=price*quantity
     local before=c:Observe(scope,token)
     assert(before.money>=total+(if reserve~=nil then reserve else c.options.reserveCoins),"INSUFFICIENT_CURRENCY: reserve protected")
+    if name=="Great Rod of Oscar"then Amulet.Equip(c,scope,token)end
     local function findTarget(): any
         local target,distance=nil,math.huge
-        for _,object in c.workspace.world.interactables:GetChildren()do
+        local roots={c.workspace.world.interactables}
+        if name=="Great Rod of Oscar"then
+            local map=c.workspace.world.map
+            local locker=map and map:FindFirstChild("Oscar")
+            if locker then table.insert(roots,locker)end
+        end
+        for _,root in roots do for _,object in root:GetChildren()do
             if object.Name==name then
                 local prompt=object:FindFirstChildWhichIsA("ProximityPrompt",true)
                 local d=(object:GetPivot().Position-c:Root().Position).Magnitude
                 if prompt and d<distance then target=object;distance=d end
             end
         end
+        end
         return target
     end
     local target=findTarget()
-    if not target then c:Region(region,scope,token);target=findTarget()end
+    if not target then
+        c:Region(region,scope,token)
+        local loaded=Tasks.waitUntil(c.rt,findTarget,8,token)
+        assert(loaded.ok,"PURCHASE_ITEM_NOT_STREAMED: "..name)
+        target=loaded.value
+    end
     assert(target,"PURCHASE_ITEM_NOT_STREAMED: "..name)
     local gui=c.player:FindFirstChild("PlayerGui")
     local over=gui and gui:FindFirstChild("over")
     assert(not(over and over:FindFirstChild("prompt")),"PURCHASE_PROMPT_ALREADY_OPEN")
-    local humanoid=c.player.Character and c.player.Character:FindFirstChildOfClass("Humanoid")
-    if humanoid and type(humanoid.UnequipTools)=="function"then GameCall.call(c.env,humanoid.UnequipTools,humanoid)end
+    local character=c.player.Character
+    local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+    local held=character and character:FindFirstChildOfClass("Tool")
+    -- The game's purchase window rejects a held fishing rod with a bobber.
+    -- Keep other tools, especially the Oscar access amulet, equipped.
+    if held and held:FindFirstChild("bobber")and humanoid and type(humanoid.UnequipTools)=="function"then
+        GameCall.call(c.env,humanoid.UnequipTools,humanoid)
+    end
+    if name=="Great Rod of Oscar"then Amulet.Equip(c,scope,token)end
     c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token,true)
     self:Confirm(name,total,scope,token,function()
+        if name=="Great Rod of Oscar"then assert(Amulet.IsEquipped(c),"OSCAR_AMULET_NOT_EQUIPPED")end
         c.transactions:Begin({kind="purchase",name=name,price=total,amount=quantity,
             count=Purchases.count(before.inventory,name),owned=before.rods[name]~=nil},before)
     end,quantity)
