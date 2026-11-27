@@ -1,19 +1,33 @@
 # FischQOL
 
-Запуск конфигурации и бота одной командой:
+**Конфиг редактируется в executor, основной код загружается по ссылке.**
+
+Скопируйте [launch.luau](launch.luau) целиком в executor: в нём настройки с русскими комментариями, а в конце уже есть короткая строка загрузки. Меняйте настройки прямо в своей вставке.
+
+Минимальный пример:
 
 ```lua
+getgenv().FischProgressionForkSettings = {
+    autoStart = false, -- Ждать кнопки Start.
+    enchanting = {
+        buyRelics = false, -- Не покупать новые реликвии.
+        rods = {
+            ["Tryhard Rod"] = {
+                primary = {"Controlled"}, -- Требовать именно Controlled.
+                secondary = "", -- Не требовать вторичного энчанта.
+                relics = {"Enchant Relic"}, -- Использовать обычные Enchant Relic.
+            },
+        },
+    },
+}
 loadstring(game:HttpGet("https://raw.githubusercontent.com/CloseTape12/FischQOL/main/loader.luau"))()
 ```
 
-После загрузки нажмите Start на панели. Автозапуск выключен.
+loader.luau читает вашу FischProgressionForkSettings и не перезаписывает её примером конфига. При autoStart=false после загрузки нажмите Start.
 
-Встроенный конфиг требует **Controlled** для Tryhard Rod, использует обычные **Enchant Relic** и разрешает покупку новых реликвий у Merlin при нехватке. Число попыток не ограничено.
+Для изменения конфига не нужно менять код на GitHub или пересобирать бота: отредактируйте свою вставку и выполните её заново. Один только конфиг не меняет уже работающий экземпляр; можно также использовать Pause → Configure → Resume.
 
-- [Конфиг с русскими комментариями](examples/progression-config.luau).
-- [Полный справочник настроек](docs/configuration.md).
-- [Как обновлять загрузчик](docs/github-loader.md).
-
-Настройки уже включены в loader.luau. Для постоянного изменения отредактируйте examples/progression-config.luau в локальном Fisch_fork, выполните npm run verify и загрузите обновлённый loader.luau в корень этой ветки. Одно редактирование отдельного примера на GitHub не пересобирает loader.
-
-Локально пройдены 114 тестов. Изменение настроек работающего экземпляра доступно через getgenv().FischProgressionFork:Pause(), Configure(...) и Resume().
+- [Расширенный конфиг + ссылка](launch.luau).
+- [Полная инструкция](docs/github-loader.md).
+- [Все доступные настройки](docs/configuration.md).
+- [Локальная проверка: 114 тестов](docs/configuration-validation.md).
