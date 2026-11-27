@@ -1176,7 +1176,7 @@ Settings.Defaults = {
         earlySpot = "everturn", middleSpot = "everturn", finalSpot = "freshwater",
     },
     enchanting = {
-        buyRelics = true, collectCosmic = true, retryInterval = 30,
+        buyRelics = true, collectCosmic = true, farmWithoutRelics = true, retryInterval = 30,
         rods = {
             ["Flimsy Rod"] = { primary = {"Hasty"}, secondary = "Tryhard", relics = {"Enchant Relic", "Cosmic Relic"} },
             ["Tryhard Rod"] = { primary = {"Controlled", "Herculean"}, secondary = "", relics = {"Exalted Relic", "Enchant Relic"} },
@@ -1347,6 +1347,41 @@ function Policy.Choose(inventory: any,policy: any,definitions: any,secondary: bo
     end
     return nil,nil,nil,nil
 end
+-- Keep resource selection identical to Ensure, including favourite/fixed-enchant protection.
+function Policy.FindCosmicPrompt(workspace: any): any
+    local active=workspace:FindFirstChild("active")
+    if active then
+        for _,prompt in active:GetDescendants()do
+            if prompt:IsA("ProximityPrompt")and prompt.Enabled and prompt.Parent and
+                (prompt.ObjectText=="Fallen Star"or prompt.Parent.Name=="Fallen Star")then return prompt end
+        end
+    end
+    return nil
+end
+function Policy.CanProceed(snapshot: any,options: any,rod: string): (boolean,string?)
+    local policy=Policy.Get(options,rod)
+    local record=snapshot.rods[rod]
+    local definitions=snapshot.enchantDefinitions
+    -- Unknown metadata must go through Ensure's explicit validation, never hide a contract error.
+    if not policy or not record or type(definitions)~="table"then return true,nil end
+    local secondary=Policy.PrimaryDone(record,policy)and policy.secondary~=""
+    local targets=if secondary then {policy.secondary}else policy.primary
+    for _,name in targets do
+        local definition=definitions[name]
+        if not definition or(if secondary then definition.RelicGroup~="Cosmic"else definition.RelicGroup=="Cosmic")then return true,nil end
+    end
+    if Policy.Choose(snapshot.inventory or{},policy,definitions,secondary)then return true,nil end
+    if secondary then
+        if table.find(policy.relics,"Cosmic Relic")and options.enchanting.collectCosmic and snapshot.cosmicPickupAvailable then return true,nil end
+        return false,"No usable Cosmic Relic for "..policy.secondary
+    end
+    if options.enchanting.buyRelics and snapshot.money>=11000+options.reserveCoins and table.find(policy.relics,"Enchant Relic")then
+        for _,name in policy.primary do
+            if definitions[name].RelicGroup=="Default"then return true,nil end
+        end
+    end
+    return false,"No usable allowed relic for "..table.concat(policy.primary," / ")
+end
 return Policy
 
 end
@@ -1432,11 +1467,16 @@ function Route.next(s: any, options: any): any
         return action(3, "farm", "Middle farming; target level "..tostring(route.tryhardLevel), { rod = "Great Rod of Oscar", spot = route.middleSpot, bait = Route.bait(s.season, s.baits,options) })
     end
     if not s.rods["Tryhard Rod"] then return action(4, "tryhard", "Complete RoRed's three quests") end
+    local enchantWait: string?=nil
     if options.allowEnchanting and not Policy.Done(s.rods["Tryhard Rod"],Policy.Get(options,"Tryhard Rod"))then
-        return action(4, "enchant", "Obtain configured enchantments for Tryhard Rod")
+        local ready,reason=Policy.CanProceed(s,options,"Tryhard Rod")
+        if ready or options.enchanting.farmWithoutRelics==false then
+            return action(4,"enchant","Obtain configured enchantments for Tryhard Rod")
+        end
+        enchantWait=reason
     end
     if(s.baits[options.bait.finalBait]or 0)<options.bait.finalMinimum then return action(4,"truffle","Replenish configured final bait; no silent substitution")end
-    return action(4, "farm", "Final farming: "..route.finalSpot.." with Tryhard Rod", { rod = "Tryhard Rod", spot = route.finalSpot, bait = options.bait.finalBait })
+    return action(4, "farm", (if enchantWait then "Farming while waiting for relics: "..enchantWait else "Final farming: "..route.finalSpot.." with Tryhard Rod"), { rod = "Tryhard Rod", spot = route.finalSpot, bait = options.bait.finalBait })
 end
 
 return Route
@@ -1551,6 +1591,7 @@ local GameCall=__require("src/progression/GameCall.luau")
 local Tables=__require("src/core/Table.luau")
 local QuestState=__require("src/progression/QuestState.luau")
 local Locations: any = __require("src/progression/Locations.luau")
+local Policy=__require("src/progression/EnchantPolicy.luau")
 local Client = {}
 Client.__index = Client
 
@@ -1811,6 +1852,31 @@ function Client.Observe(self: any, scope: any, token: any): any
         elseif quests.QuestFinished[id]~=nil then questStates[id]={started=true,finished=true,claimed=true}
         else questStates[id]={started=false,finished=false,claimed=false}end
     end
+    local enchantDefinitions: any=nil
+    local cosmicPickupAvailable=false
+    local rod=data.Rods["Tryhard Rod"]
+    local policy=Policy.Get(self.options,"Tryhard Rod")
+    if self.options.allowEnchanting and rod and not Policy.Done(rod,policy)then
+        local library=self:Module({"shared","modules","library","rods","enchants"},scope,token)
+        enchantDefinitions={}
+        local function project(name: string)
+            local definition=library.Enchants[name]
+            if definition then enchantDefinitions[name]={RelicGroup=definition.RelicGroup}end
+        end
+        for _,name in policy.primary do project(name)end
+        if policy.secondary~=""then project(policy.secondary)end
+        if Policy.PrimaryDone(rod,policy)and policy.secondary~=""and table.find(policy.relics,"Cosmic Relic")
+            and self.options.enchanting.collectCosmic
+            and not Policy.Choose(dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or{},policy,enchantDefinitions,true)then
+            local prompt=self.cosmicPrompt
+            if not(prompt and prompt.Parent and prompt.Enabled)and self.rt:Now()>=(self.nextCosmicScan or 0)then
+                prompt=Policy.FindCosmicPrompt(self.workspace)
+                self.cosmicPrompt=prompt
+                self.nextCosmicScan=self.rt:Now()+self.options.enchanting.retryInterval
+            end
+            cosmicPickupAvailable=prompt~=nil and prompt.Parent~=nil and prompt.Enabled
+        end
+    end
     -- Replion may update tables in place. Observations must be snapshots: purchase
     -- baselines and pre-action quest state cannot change while awaiting a result.
     return Tables.copy({ ready = true, alive = player.value.alive, level = equip.value.level or player.value.level or 0,
@@ -1820,6 +1886,7 @@ function Client.Observe(self: any, scope: any, token: any): any
         xpBoostRemaining = boost, now = self.workspace:GetServerTimeNow(), quests = quests,
         selectedRod=equip.value.selectedRod,heldRod=equip.value.heldRod,selectedBait=equip.value.selectedBait,
         inventory = dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}, sunstone = sunstone,questStates=questStates,
+        enchantDefinitions=enchantDefinitions,cosmicPickupAvailable=cosmicPickupAvailable,
         mineTokens=(self.sdk.Paths.stats(self.rt):FindFirstChild("minetokens")or{Value=0}).Value,
     })
 end
@@ -3082,15 +3149,10 @@ end
 function Enchanting.Cosmic(self: any,scope: any,token: any): any
     local c=self.client
     if not(c.options.enchanting or Settings.Defaults.enchanting).collectCosmic then return{waiting=(c.options.enchanting or Settings.Defaults.enchanting).retryInterval,reason="Cosmic collection disabled; waiting for owned relics"}end
-    local active=c.workspace:FindFirstChild("active")
-    if active then
-        for _,prompt in active:GetDescendants()do
-            if prompt:IsA("ProximityPrompt")and prompt.Enabled and
-                (prompt.ObjectText=="Fallen Star"or prompt.Parent.Name=="Fallen Star")then
-                c:Prompt(prompt,scope,token,true)
-                return {waiting=1,reason="Collected a streamed Fallen Star; recheck its random loot"}
-            end
-        end
+    local prompt=Policy.FindCosmicPrompt(c.workspace)
+    if prompt then
+        c:Prompt(prompt,scope,token,true)
+        return {waiting=1,reason="Collected a streamed Fallen Star; recheck its random loot"}
     end
     return {waiting=(c.options.enchanting or Settings.Defaults.enchanting).retryInterval,reason="Cosmic Relic unavailable: waiting for a visible Fallen Star; no unverified purchase or resource substitution"}
 end
