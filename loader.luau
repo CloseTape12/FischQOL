@@ -1191,7 +1191,7 @@ Settings.Defaults = {
     },
     economy = {
         buyLucky = true, buyOscar = true, buyXP = true, buyGeodes = true, sell = true,
-        sellAllFish = true, maxFishPrice = 150000, geodePurchaseAmount = 1000,
+        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 150000, geodePurchaseAmount = 1000,
         saleNames = {"Canopy Dartfish","Frostpetal Minnow","Pollen Guppy","Rotwood Perch","Amberleaf Carp","Bloomfin Trout","Harvest Sunfish","Hoarfrost Pike","Sapflow Eel","Sunleaf Sunfish","Icebloom Koi","Petaldrift Koi","Duskbriar Gar","Glacial Bark Gar","Thicket Leviabass","Verdant Spiritfish","Floraseer Sturgeon","Glaciaseer Sturgeon","Solarseer Sturgeon","Umbraleaf Sturgeon","Captain's Goldfish","Pirate Captain's Goldfish"},
     },
     fishing = {
@@ -1659,7 +1659,7 @@ function Sales.Allowed(item: any,options: any,context: any): boolean
     if not Sales.IsFish(item,definition,context and context.rarity)then return false end
     local sub=item.sub or{}
     if sub.Favourited or sub.Stack~=nil and(not finite(sub.Stack)or sub.Stack<=0 or sub.Stack%1~=0)then return false end
-    if not context.filters or context.filters[definition.Rarity]~=true then return false end
+    if options.respectSaleFilters and(not context.filters or context.filters[definition.Rarity]~=true)then return false end
     if not options.sellAllFish and not table.find(options.saleNames,item.name)then return false end
     local price=context.unitPrice
     if not finite(price)or price<0 then return false end
@@ -2757,7 +2757,7 @@ function Economy.saleCandidate(item: any,options: any?,context: any?): boolean
 end
 function Economy.SaleContext(self: any,snapshot: any,scope: any,token: any): any
     local c=self.client
-    assert(type(snapshot.saleFilters)=="table","SALE_FILTERS_NOT_READY")
+    assert(not c.options.economy.respectSaleFilters or type(snapshot.saleFilters)=="table","SALE_FILTERS_NOT_READY")
     local fish=c:Module({"shared","modules","library","fish"},scope,token)
     local rarities=c:Module({"shared","modules","library","rarities"},scope,token).Rarities
     local attributes=c:Module({"shared","modules","library","attributes"},scope,token).byName
