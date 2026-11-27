@@ -561,6 +561,7 @@ __modules["src/fisch/Paths.luau"] = function()
 -- Evidence keys refer to docs/evidence.md. Paths use segments, never dot-split player/tool names.
 local Paths = {
     PlaceId = 16732694052,
+    BeginnerPlaceId = 131716211654599, -- Observed in the same Fisch universe, 5750914919.
     ObservedPlaceVersion = 5311,
     ObservedGameVersion = "2.11.2",
     StatKeys = { "rod", "bait", "xp", "level", "realLevel", "coins" },
@@ -579,6 +580,10 @@ local Paths = {
         bait = { "Icon", "Lure", "PreferredLuck", "Luck", "Resilience", "Rarity", "ProgressSpeed" },
     },
 }
+
+function Paths.isSupportedPlace(placeId: number): boolean
+    return placeId == Paths.PlaceId or placeId == Paths.BeginnerPlaceId
+end
 
 function Paths.resolve(root: any, segments: {string}): any
     local object = root
@@ -606,8 +611,8 @@ local Reader = {}
 
 function Reader.guard(sdk: any, callback: () -> any): any
     if sdk._state == "destroyed" then return Result.err("DESTROYED", "SDK is destroyed") end
-    if sdk._runtime:PlaceId() ~= sdk.Paths.PlaceId and not sdk.Config:Get().allowOtherPlaces then
-        return Result.err("WRONG_PLACE", "Fisch adapter is restricted to the observed place")
+    if not sdk.Paths.isSupportedPlace(sdk._runtime:PlaceId()) and not sdk.Config:Get().allowOtherPlaces then
+        return Result.err("WRONG_PLACE", "Fisch adapter is restricted to supported places")
     end
     local ok, value = pcall(callback)
     if not ok then return Result.err("READ_FAILED", tostring(value)) end
@@ -1004,7 +1009,7 @@ function SDK.Start(self: any): any
     if self._transition then return Result.err("BUSY", "SDK is cleaning up its previous session") end
     if self._state == "running" then return Result.ok(false) end
     if not self._runtime.capabilities.scheduler then return Result.err("UNSUPPORTED", "Runtime requires a cancellable deferred scheduler") end
-    if self._runtime:PlaceId() ~= self.Paths.PlaceId and not self.Config:Get().allowOtherPlaces then return Result.err("WRONG_PLACE", "Expected Fisch place " .. self.Paths.PlaceId) end
+    if not self.Paths.isSupportedPlace(self._runtime:PlaceId()) and not self.Config:Get().allowOtherPlaces then return Result.err("WRONG_PLACE", "Expected a supported Fisch place") end
     if not self._runtime:Player() then return Result.err("NOT_READY", "LocalPlayer is unavailable; call Start again after loading") end
     self._scope = Scope.new(function(err) self.Logger:Write("error", "Cleanup failed", { error = err }) end)
     self._state = "running"
