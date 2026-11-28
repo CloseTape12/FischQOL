@@ -7852,7 +7852,6 @@ __modules["src/progression/SaleBatch.luau"] = function()
 local Tasks=__require("src/core/Task.luau")
 local Tables=__require("src/core/Table.luau")
 local GameCall=__require("src/progression/GameCall.luau")
-local Sales=__require("src/progression/SalesPolicy.luau")
 local SaleBatch={}
 SaleBatch.__index=SaleBatch
 local function count(item: any): number return if item then item.sub and item.sub.Stack or 1 else 0 end
@@ -7947,109 +7946,47 @@ function SaleBatch.Entity(model: any): any
     local idle=description and description:FindFirstChild("idle")
     return{npc=model,uid=uid,attr=attributes,tags=model:GetTags(),voice=voice and voice.Value or 1,idle=idle}
 end
-function SaleBatch.Quote(self: any,item: any,context: any): any
-    local definition=context.fish[item.name]
-    if not definition then return nil end
-    local options=Tables.copy(self.client.options.economy)
-    -- The user disabled the price ceiling for packet sales; legacy config values remain importable.
-    options.maxFishPrice=0
-    local quote={definition=definition,rarity=context.rarities[definition.Rarity],filters=context.filters,
-        unitPrice=Sales.UnitPrice(item,definition,context.price)}
-    return if Sales.Allowed(item,options,quote)then quote else nil
-end
+-- Compatibility recovery above only undoes saved changes from older releases.
+-- New sales use the merchant's ordinary SellAll contract without editing preferences.
 function SaleBatch.Sell(self: any,scope: any,token: any): any
     local c=self.client
-    local store=self:Store()
     self:Recover(scope,token)
-    local initial=self:Snapshot(scope,token)
-    local context=self.economy:SaleContext(initial,scope,token)
-    local desired=Tables.copy(initial.saleFilters)
-    if not c.options.economy.respectSaleFilters then
-        for _,item in initial.inventory do
-            local def=context.fish[item.name]
-            if Sales.IsFish(item,def,def and context.rarities[def.Rarity])then desired[def.Rarity]=true end
-        end
-    end
-    for _,key in {"Relic","Crates","Gemstone","Fragment","Seed"}do if desired[key]~=nil then desired[key]=false end end
-    context.filters=desired
-    local hasFish=false
-    for _,item in initial.inventory do if self:Quote(item,context)then hasFish=true;break end end
-    if not hasFish then c.catches=0;return{sold=0,transport="packets",reason="No eligible fish"}end
     local merchant=self.economy:Merchant(scope,token)
     local entity=SaleBatch.Entity(merchant)
     c:ApproachPrompt(merchant:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
-    local journal={version=1,favourites={},filters=Tables.copy(initial.saleFilters)}
-    for key in desired do if journal.filters[key]==nil then journal.filters[key]=false end end
-    store.data.saleProtection=journal
-    self:Save()
-    scope:Add(function()self:ScheduleRecovery()end)
-    local ok,result=pcall(function()
-        self:SetFilters(desired,scope,token)
-        local targets: any=nil
-        local protected: any=nil
-        local expectedValue,total=0,0
-        for pass=1,3 do
-            local s=self:Snapshot(scope,token)
-            context=self.economy:SaleContext(s,scope,token)
-            local changes={}
-            targets={};protected={};expectedValue=0;total=0
-            for id,item in s.inventory do
-                local quote=self:Quote(item,context)
-                if quote then
-                    targets[id]={name=item.name,count=count(item)}
-                    total+=count(item);expectedValue+=quote.unitPrice*count(item)
-                else
-                    protected[id]={name=item.name,count=count(item)}
-                    if not(item.sub and item.sub.Favourited)then journal.favourites[id]=false;table.insert(changes,id)end
-                end
-            end
-            if#changes==0 then break end
-            assert(pass<3,"SALE_INVENTORY_CHANGED_DURING_PROTECTION")
-            self:Save()
-            table.sort(changes)
-            for _,id in changes do self:SetFavourite(id,true,scope,token)end
-        end
-        assert(targets and protected and total>0,"NO_FISH_AFTER_PROTECTION")
-        local preview=c.rs.events:FindFirstChild("PreviewSellAll")
-        local remote=c.rs.events:FindFirstChild("SellAll")
-        assert(preview and preview:IsA("RemoteFunction")and remote and remote:IsA("RemoteFunction"),"PACKET_SALE_CONTRACT_CHANGED")
-        local quote=c:Invoke(scope,token,preview,false)
-        assert(type(quote)=="number"and quote==expectedValue,"SALE_PREVIEW_MISMATCH: no sale sent")
-        local before=self:Snapshot(scope,token)
-        assert(sameFilters(before.saleFilters,desired),"SALE_FILTERS_CHANGED_BEFORE_SEND")
-        for id in before.inventory do assert(targets[id]or protected[id],"SALE_INVENTORY_CHANGED_BEFORE_SEND")end
-        for id,item in targets do
-            assert(count(before.inventory[id])==item.count and not(before.inventory[id].sub and before.inventory[id].sub.Favourited),"SALE_INVENTORY_CHANGED_BEFORE_SEND")
-        end
-        for id in protected do assert(before.inventory[id]and before.inventory[id].sub and before.inventory[id].sub.Favourited,"SALE_PROTECTION_CHANGED_BEFORE_SEND")end
-        assert(not token.Cancelled,"CANCELLED")
-        c.transactions:Begin({kind="sellBatch",name="fish inventory",count=total,balance=before.money,items=targets,protected=protected,quotedPrice=quote},before)
-        local accepted=c:Invoke(scope,token,remote,entity)
-        if accepted==false then
-            local unchanged=self:Snapshot(scope,token)
-            local same=true
-            for id,item in targets do if count(unchanged.inventory[id])~=item.count then same=false end end
-            if same then c.transactions:Complete()end
-            error("PACKET_SALE_REJECTED")
-        end
-        local after: any=nil
-        local confirmed=Tasks.waitUntil(c.rt,function()
-            after=self:Snapshot(scope,token)
-            for id in targets do if count(after.inventory[id])>0 then return false end end
-            for id,item in protected do if count(after.inventory[id])<item.count then return false end end
-            return if quote==0 then after.money>=before.money else after.money>before.money
-        end,10,token)
-        assert(confirmed.ok,"PACKET_SALE_NOT_CONFIRMED")
-        c.transactions:Complete()
-        c.catches=0
-        return{sold=total,earned=after.money-before.money,transport="packets",requests=1}
-    end)
-    if not token.Cancelled then
-        local restored,restoreError=pcall(function()self:Restore(scope,token)end)
-        if not restored then error(tostring(restoreError))end
+    local before=self:Snapshot(scope,token)
+    local items,total={},0
+    for id,item in before.inventory do
+        items[id]={name=item.name,count=count(item)}
+        total+=count(item)
     end
-    if not ok then error(tostring(result))end
-    return result
+    if total==0 then c.catches=0;return{sold=0,transport="packets",reason="Inventory is empty"}end
+    local remote=c.rs.events:FindFirstChild("SellAll")
+    assert(remote and remote:IsA("RemoteFunction"),"PACKET_SALE_CONTRACT_CHANGED")
+    assert(not token.Cancelled,"CANCELLED")
+    c.transactions:Begin({kind="sellAll",name="merchant inventory",count=total,balance=before.money,items=items},before)
+    local accepted=c:Invoke(scope,token,remote,entity)
+    local function removed(s: any): number
+        local sold=0
+        for id,item in items do sold+=math.max(0,item.count-count(s.inventory[id]))end
+        return sold
+    end
+    if accepted==false then
+        local after=self:Snapshot(scope,token)
+        if removed(after)==0 then
+            c.transactions:Complete();c.catches=0
+            return{sold=0,transport="packets",requests=1,reason="Merchant sold no items"}
+        end
+        error("PACKET_SALE_REJECTED_WITH_INVENTORY_CHANGE")
+    end
+    local after: any=nil
+    local confirmed=Tasks.waitUntil(c.rt,function()
+        after=self:Snapshot(scope,token)
+        return c.transactions:Reconcile(after)
+    end,10,token)
+    assert(confirmed.ok,"PACKET_SALE_NOT_CONFIRMED")
+    c.catches=0
+    return{sold=removed(after),earned=after.money-before.money,transport="packets",requests=1}
 end
 return SaleBatch
 
@@ -8489,16 +8426,16 @@ function Store.decode(envelope: any,userId: number): (any,string?)
         end
         if transactions.pending~=nil then
             local p=transactions.pending
-            if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell","sellBatch"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell","sellBatch","sellAll"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.kind~="xpBoost"and(type(p.name)~="string"or type(p.count)~="number"or p.count<0 or p.count~=p.count or p.count==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if(p.kind=="open"or p.kind=="sell")and type(p.id)~="string"then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.fixedSelection~=nil and(type(p.fixedSelection)~="boolean"or p.kind~="enchant"or type(p.rod)~="string"or type(p.target)~="string")then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.amount~=nil and(type(p.amount)~="number"or p.amount~=p.amount or p.amount<1 or p.amount%1~=0 or p.amount==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.quotedPrice~=nil and(type(p.quotedPrice)~="number"or p.quotedPrice~=p.quotedPrice or p.quotedPrice<0 or p.quotedPrice==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
-            if(p.kind=="sell"or p.kind=="sellBatch")and(type(p.balance)~="number"or p.balance~=p.balance or p.balance<0 or p.balance==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
-            if p.kind=="sellBatch"then
-                if type(p.items)~="table"or next(p.items)==nil or type(p.protected)~="table"then return nil,"SAVE_TRANSACTION_INVALID"end
-                for _,items in {p.items,p.protected}do for id,item in items do
+            if(p.kind=="sell"or p.kind=="sellBatch"or p.kind=="sellAll")and(type(p.balance)~="number"or p.balance~=p.balance or p.balance<0 or p.balance==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if p.kind=="sellBatch"or p.kind=="sellAll"then
+                if type(p.items)~="table"or next(p.items)==nil or p.kind=="sellBatch"and type(p.protected)~="table"then return nil,"SAVE_TRANSACTION_INVALID"end
+                for _,items in {p.items,p.protected or{}}do for id,item in items do
                     if type(id)~="string"or type(item)~="table"or type(item.name)~="string"or type(item.count)~="number"
                         or item.count<1 or item.count%1~=0 or item.count==math.huge then return nil,"SAVE_TRANSACTION_INVALID"end
                 end end
@@ -8587,6 +8524,14 @@ function Transactions.Reconcile(self: any,s: any): boolean
             if not current or(current.sub and current.sub.Stack or 1)<item.count then confirmed=false end
         end
         if p.quotedPrice==0 then confirmed=confirmed and s.money>=p.balance else confirmed=confirmed and s.money>p.balance end
+    end
+    if p.kind=="sellAll"then
+        local removed=0
+        for id,item in p.items do
+            local current=s.inventory[id]
+            removed+=math.max(0,item.count-(if current then current.sub and current.sub.Stack or 1 else 0))
+        end
+        confirmed=removed>0 and s.money>=p.balance
     end
     if p.kind=="token"then confirmed=(s.mineTokens or 0)>p.count end
     if confirmed then self.data.pending=nil;self:Save();return true end
