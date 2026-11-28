@@ -6132,9 +6132,10 @@ Settings.Defaults = {
     },
     economy = {
         buyLucky = true, buyOscar = true, buyXP = true, buyGeodes = true, sell = true,
-        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 150000, geodePurchaseAmount = 1000,
+        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 0, geodePurchaseAmount = 1000, geodeOpenAmount = 1,
         saleNames = {"Canopy Dartfish","Frostpetal Minnow","Pollen Guppy","Rotwood Perch","Amberleaf Carp","Bloomfin Trout","Harvest Sunfish","Hoarfrost Pike","Sapflow Eel","Sunleaf Sunfish","Icebloom Koi","Petaldrift Koi","Duskbriar Gar","Glacial Bark Gar","Thicket Leviabass","Verdant Spiritfish","Floraseer Sturgeon","Glaciaseer Sturgeon","Solarseer Sturgeon","Umbraleaf Sturgeon","Captain's Goldfish","Pirate Captain's Goldfish"},
     },
+    packets = { purchases = true, sales = true, geodeOpening = true, dialogue = true, enchanting = true, requestInterval = 0.1 },
     fishing = {
         shake = true, shakeInterval = 0.28, powerThreshold = 0.98, powerTimeout = 6,
         castHandlerTimeout = 8, castAcceptTimeout = 3, castSettle = 0.7,
@@ -6247,6 +6248,7 @@ function Settings.validate(patch: any): string?
             if not table.find({"Enchant Relic","Exalted Relic","Cosmic Relic"},relic)then return "Unsupported relic: "..relic end
         end
     end
+    if values.economy.geodeOpenAmount%1~=0 or values.economy.geodeOpenAmount>1000 then return "economy.geodeOpenAmount must be an integer in 1..1000"end
     if values.economy.geodePurchaseAmount%1~=0 or values.economy.geodePurchaseAmount>1000 then return "economy.geodePurchaseAmount must be an integer in 1..1000"end
     local finalName=values.bait.finalBait
     if finalName=="Garbage"or finalName=="None"or finalName=="Tryhard Worm"then return "Final bait must be a usable non-quest bait"end
@@ -6762,7 +6764,7 @@ function Client.Mouse(self: any, down: boolean)
     self.env.game:GetService("VirtualInputManager"):SendKeyEvent(down, self.env.Enum.KeyCode.Space, false, self.env.game)
 end
 
-function Client.Prompt(self: any, prompt: any, scope: any, token: any, keyboard: boolean?)
+function Client.ApproachPrompt(self: any,prompt: any,scope: any,token: any): any
     assert(prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled, "PROMPT_UNAVAILABLE")
     local parent = prompt.Parent
     local position
@@ -6771,6 +6773,11 @@ function Client.Prompt(self: any, prompt: any, scope: any, token: any, keyboard:
     elseif parent:IsA("Model") then position = parent:GetPivot().Position end
     assert(position, "PROMPT_POSITION_UNAVAILABLE")
     self:Move(position + self.env.Vector3.new(0, 0, 3), scope, token)
+    return position
+end
+
+function Client.Prompt(self: any,prompt: any,scope: any,token: any,keyboard: boolean?)
+    local position=self:ApproachPrompt(prompt,scope,token)
     if keyboard then
         local inputScope=scope:Child()
         -- E can otherwise activate a nearby crate instead of the requested NPC.
@@ -6928,11 +6935,96 @@ return Client
 
 end
 
+__modules["src/progression/PacketDialogue.luau"] = function()
+--!strict
+local Tasks=__require("src/core/Task.luau")
+local PacketDialogue={}
+local function text(value: any): string
+    assert(type(value)=="string","DIALOGUE_TEXT_CONTRACT_CHANGED")
+    local clean: string=value
+    return(clean:gsub("<[^>]*>",""):gsub("&apos;","'"):gsub("&quot;",'"')
+        :gsub("’","'"):gsub("‘","'"):gsub("“",'"'):gsub("”",'"'))
+end
+function PacketDialogue.Run(dialogue: any,priorities: {string},scope: any,token: any,seconds: number?,controls: any?): string
+    local c=dialogue.client
+    local deadline=c.rt:Now()+(seconds or 35)
+    local packet=assert(dialogue.packet,"DIALOGUE_NOT_CAPTURED")
+    local config=packet.config
+    local markers={}
+    for _,node in config.dialog do if node.cs_await then markers[node.cs_await]=node end end
+    local node=if config.cs_start then markers[config.cs_start]else config.dialog[packet.startLine or config.startline or 1]
+    local selected=""
+    local sent={}
+    local done: any=controls and controls.done
+    local function completed(): boolean return type(done)=="function"and(done :: any)()==true end
+    local function terminal(): string
+        if type(done)=="function"then
+            local remaining=math.max(0,math.min(2,deadline-c.rt:Now()))
+            local applied=Tasks.waitUntil(c.rt,completed,remaining,token)
+            if applied.ok then return"confirmed"end
+        end
+        assert(not token.Cancelled,"CANCELLED")
+        return selected
+    end
+    -- Text-only edges are local presentation. Only authoritative callback/run
+    -- edges send the same RPC and node/choice indexes as the game's dialog client.
+    for _=1,80 do
+        assert(not token.Cancelled,"CANCELLED")
+        if completed()then return"confirmed"end
+        if c.rt:Now()>=deadline or not node then return terminal()end
+        local picked,index=nil,nil
+        for _,wanted in priorities do
+            for choiceIndex,choice in node.choices or{}do
+                local clean=text(choice.text)
+                if clean:find(wanted,1,true)and not clean:lower():find("entire stock",1,true)then picked=choice;index=choiceIndex;break end
+            end
+            if picked then break end
+        end
+        if not picked then
+            if not node.choices or next(node.choices)==nil then return terminal()end
+            local choices={}
+            for _,choice in node.choices do table.insert(choices,text(choice.text))end
+            return"UNHANDLED_DIALOGUE: "..table.concat(choices," | ")
+        end
+        selected=text(picked.text)
+        local beforeSelect: any=controls and controls.beforeSelect
+        if type(beforeSelect)=="function"then(beforeSelect :: any)(selected)end
+        assert(not token.Cancelled,"CANCELLED")
+        local response: any=nil
+        if picked.run or picked.callback then
+            local edge=tostring(node.nodeIndex or node)..":"..tostring(index)
+            assert(not sent[edge],"DIALOGUE_PACKET_EDGE_ALREADY_SENT")
+            sent[edge]=true
+        end
+        if picked.run then
+            response=c:Invoke(scope,token,picked.run,packet.entity)
+        elseif picked.callback then
+            assert(type(node.nodeIndex)=="number"and type(index)=="number","DIALOGUE_CALLBACK_INDEX_UNAVAILABLE")
+            response=c:Invoke(scope,token,c:Net("DialogInteract","RemoteFunction"),node.nodeIndex,index)
+        end
+        if picked.run or picked.callback then
+            c:Sleep(token,c.options.packets.requestInterval)
+            if completed()then return"confirmed"end
+            if response==true then node=picked.nextlinetrue and config.dialog[picked.nextlinetrue]
+            elseif response==false then node=picked.nextlinefalse and config.dialog[picked.nextlinefalse]
+            elseif type(response)=="string"then node=markers[response]
+            else node=nil end
+        elseif picked.nextline then node=config.dialog[picked.nextline]
+        elseif picked.cs_trigger then node=markers[picked.cs_trigger]
+        else node=nil end
+    end
+    error("DIALOGUE_PACKET_CYCLE: stopped before repeating an unbounded conversation")
+end
+return PacketDialogue
+
+end
+
 __modules["src/progression/Dialogue.luau"] = function()
 --!strict
 local Dialogue = {}
 local Tasks=__require("src/core/Task.luau")
 local GameCall=__require("src/progression/GameCall.luau")
+local PacketDialogue=__require("src/progression/PacketDialogue.luau")
 Dialogue.__index = Dialogue
 local function normalized(text: string): string return(text:gsub("%W",""):lower())end
 local function plain(text: string): string
@@ -6942,9 +7034,9 @@ local function plain(text: string): string
 end
 function Dialogue.new(client: any, lifetime: any): any
     local self: any = setmetatable({ client = client, packet = nil, sequence = 0 }, Dialogue)
-    local function capture(entity: any, target: any, config: any)
+    local function capture(entity: any, target: any, config: any,startLine: any?)
         if config and config.locked and type(config.dialog) == "table" then
-            self.packet = { entity = entity, target = target, config = config }
+            self.packet = { entity = entity, target = target, config = config,startLine=startLine }
             self.sequence += 1
         end
     end
@@ -7038,7 +7130,8 @@ function Dialogue.Open(self: any, npc: string, region: string, scope: any, token
     local function captured(): boolean
         return self.sequence>before and self.packet and self.packet.entity.npc==model
     end
-    local opened=pcall(function()client:Prompt(prompt, scope, token, true)end)
+    local packetMode=client.options and client.options.packets and client.options.packets.dialogue
+    local opened=pcall(function()client:Prompt(prompt, scope, token, not packetMode)end)
     local waited=if opened then Tasks.waitUntil(client.rt,captured,6,token)else{ok=false}
     if not waited.ok then
         client:Prompt(prompt,scope,token,true)
@@ -7068,6 +7161,9 @@ end
 
 function Dialogue.Run(self: any, priorities: {string}, scope: any, token: any, seconds: number?,controls: any?): string
     local client = self.client
+    if client.options and client.options.packets and client.options.packets.dialogue then
+        return PacketDialogue.Run(self,priorities,scope,token,seconds,controls)
+    end
     local deadline = client.rt:Now() + (seconds or 35)
     local selected = ""
     local lastButton, lastAt = nil, 0
@@ -7751,14 +7847,230 @@ return Quests
 
 end
 
+__modules["src/progression/SaleBatch.luau"] = function()
+--!strict
+local Tasks=__require("src/core/Task.luau")
+local Tables=__require("src/core/Table.luau")
+local GameCall=__require("src/progression/GameCall.luau")
+local Sales=__require("src/progression/SalesPolicy.luau")
+local SaleBatch={}
+SaleBatch.__index=SaleBatch
+local function count(item: any): number return if item then item.sub and item.sub.Stack or 1 else 0 end
+local function sameFilters(actual: any,wanted: any): boolean
+    if type(actual)~="table"then return false end
+    for key,value in wanted do if(actual[key]==true)~=value then return false end end
+    return true
+end
+function SaleBatch.new(client: any,economy: any): any
+    return setmetatable({client=client,economy=economy,recovering=false},SaleBatch)
+end
+function SaleBatch.Store(self: any): any return self.client.transactions.store end
+function SaleBatch.Save(self: any)
+    local store=self:Store()
+    local ok=store:Save(store.data.pending)
+    assert(ok,"SALE_PROTECTION_SAVE_FAILED")
+end
+function SaleBatch.Snapshot(self: any,scope: any,token: any): any
+    local s=self.client:Observe(scope,token)
+    assert(s.ready~=false and type(s.inventory)=="table"and type(s.saleFilters)=="table","SALE_DATA_NOT_READY")
+    return s
+end
+function SaleBatch.SetFavourite(self: any,id: string,value: boolean,scope: any,token: any)
+    local c=self.client
+    assert(not token.Cancelled,"CANCELLED")
+    local remote=c:Net("Backpack/Favourite","RemoteEvent")
+    GameCall.call(c.env,remote.FireServer,remote,id,value)
+    c:Sleep(token,c.options.packets.requestInterval)
+    local applied=Tasks.waitUntil(c.rt,function()
+        local item=self:Snapshot(scope,token).inventory[id]
+        return not item or(item.sub and item.sub.Favourited==true or false)==value
+    end,6,token)
+    assert(applied.ok,"FAVOURITE_NOT_CONFIRMED: "..id)
+end
+function SaleBatch.SetFilters(self: any,filters: any,scope: any,token: any)
+    local c=self.client
+    if sameFilters(self:Snapshot(scope,token).saleFilters,filters)then return end
+    assert(not token.Cancelled,"CANCELLED")
+    local remote=c:Net("Settings/Edit","RemoteEvent")
+    GameCall.call(c.env,remote.FireServer,remote,"autosell",Tables.copy(filters))
+    local applied=Tasks.waitUntil(c.rt,function()return sameFilters(self:Snapshot(scope,token).saleFilters,filters)end,8,token)
+    assert(applied.ok,"SALE_FILTERS_NOT_CONFIRMED")
+end
+function SaleBatch.Restore(self: any,scope: any,token: any): boolean
+    local store=self:Store()
+    local journal=store.data.saleProtection
+    if not journal then return false end
+    -- This durable journal is cleared only after the game's state is observed restored.
+    for id,value in journal.favourites do
+        local item=self:Snapshot(scope,token).inventory[id]
+        if item and(item.sub and item.sub.Favourited==true or false)~=value then self:SetFavourite(id,value,scope,token)end
+    end
+    self:SetFilters(journal.filters,scope,token)
+    local restored=self:Snapshot(scope,token)
+    for id,value in journal.favourites do
+        local item=restored.inventory[id]
+        assert(not item or(item.sub and item.sub.Favourited==true or false)==value,"SALE_FAVOURITES_RESTORE_PENDING")
+    end
+    assert(sameFilters(restored.saleFilters,journal.filters),"SALE_FILTERS_RESTORE_PENDING")
+    store.data.saleProtection=nil
+    self:Save()
+    return true
+end
+function SaleBatch.Recover(self: any,scope: any,token: any): boolean
+    if not self:Store().data.saleProtection then return false end
+    if self.recovering then
+        local finished=Tasks.waitUntil(self.client.rt,function()return not self.recovering end,60,token)
+        assert(finished.ok,"SALE_RESTORATION_RUNNING")
+    end
+    return self:Restore(scope,token)
+end
+function SaleBatch.ScheduleRecovery(self: any)
+    local c=self.client
+    local owner=c.recoveryScope
+    if self.recovering or not self:Store().data.saleProtection or not owner or owner:IsClosed()then return end
+    self.recovering=true
+    Tasks.spawn(c.rt,owner,function(token)
+        local work=owner:Child()
+        local ok,err=pcall(function()self:Restore(work,token)end)
+        work:Destroy()
+        self.recovering=false
+        if not ok then c.sdk.Logger:Write("warn","Sale preferences still need restoration",{error=tostring(err)})end
+    end,function()self.recovering=false end)
+end
+function SaleBatch.Entity(model: any): any
+    local attributes=model:GetAttributes()
+    local uid=attributes.UID
+    assert(type(uid)=="string"and attributes.NpcType=="Merchant","MERCHANT_ENTITY_UNVERIFIED")
+    attributes.Loaded=nil
+    local description=model:FindFirstChild("description")
+    local voice=description and description:FindFirstChild("voice")
+    local idle=description and description:FindFirstChild("idle")
+    return{npc=model,uid=uid,attr=attributes,tags=model:GetTags(),voice=voice and voice.Value or 1,idle=idle}
+end
+function SaleBatch.Quote(self: any,item: any,context: any): any
+    local definition=context.fish[item.name]
+    if not definition then return nil end
+    local options=Tables.copy(self.client.options.economy)
+    -- The user disabled the price ceiling for packet sales; legacy config values remain importable.
+    options.maxFishPrice=0
+    local quote={definition=definition,rarity=context.rarities[definition.Rarity],filters=context.filters,
+        unitPrice=Sales.UnitPrice(item,definition,context.price)}
+    return if Sales.Allowed(item,options,quote)then quote else nil
+end
+function SaleBatch.Sell(self: any,scope: any,token: any): any
+    local c=self.client
+    local store=self:Store()
+    self:Recover(scope,token)
+    local initial=self:Snapshot(scope,token)
+    local context=self.economy:SaleContext(initial,scope,token)
+    local desired=Tables.copy(initial.saleFilters)
+    if not c.options.economy.respectSaleFilters then
+        for _,item in initial.inventory do
+            local def=context.fish[item.name]
+            if Sales.IsFish(item,def,def and context.rarities[def.Rarity])then desired[def.Rarity]=true end
+        end
+    end
+    for _,key in {"Relic","Crates","Gemstone","Fragment","Seed"}do if desired[key]~=nil then desired[key]=false end end
+    context.filters=desired
+    local hasFish=false
+    for _,item in initial.inventory do if self:Quote(item,context)then hasFish=true;break end end
+    if not hasFish then c.catches=0;return{sold=0,transport="packets",reason="No eligible fish"}end
+    local merchant=self.economy:Merchant(scope,token)
+    local entity=SaleBatch.Entity(merchant)
+    c:ApproachPrompt(merchant:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
+    local journal={version=1,favourites={},filters=Tables.copy(initial.saleFilters)}
+    for key in desired do if journal.filters[key]==nil then journal.filters[key]=false end end
+    store.data.saleProtection=journal
+    self:Save()
+    scope:Add(function()self:ScheduleRecovery()end)
+    local ok,result=pcall(function()
+        self:SetFilters(desired,scope,token)
+        local targets: any=nil
+        local protected: any=nil
+        local expectedValue,total=0,0
+        for pass=1,3 do
+            local s=self:Snapshot(scope,token)
+            context=self.economy:SaleContext(s,scope,token)
+            local changes={}
+            targets={};protected={};expectedValue=0;total=0
+            for id,item in s.inventory do
+                local quote=self:Quote(item,context)
+                if quote then
+                    targets[id]={name=item.name,count=count(item)}
+                    total+=count(item);expectedValue+=quote.unitPrice*count(item)
+                else
+                    protected[id]={name=item.name,count=count(item)}
+                    if not(item.sub and item.sub.Favourited)then journal.favourites[id]=false;table.insert(changes,id)end
+                end
+            end
+            if#changes==0 then break end
+            assert(pass<3,"SALE_INVENTORY_CHANGED_DURING_PROTECTION")
+            self:Save()
+            table.sort(changes)
+            for _,id in changes do self:SetFavourite(id,true,scope,token)end
+        end
+        assert(targets and protected and total>0,"NO_FISH_AFTER_PROTECTION")
+        local preview=c.rs.events:FindFirstChild("PreviewSellAll")
+        local remote=c.rs.events:FindFirstChild("SellAll")
+        assert(preview and preview:IsA("RemoteFunction")and remote and remote:IsA("RemoteFunction"),"PACKET_SALE_CONTRACT_CHANGED")
+        local quote=c:Invoke(scope,token,preview,false)
+        assert(type(quote)=="number"and quote==expectedValue,"SALE_PREVIEW_MISMATCH: no sale sent")
+        local before=self:Snapshot(scope,token)
+        assert(sameFilters(before.saleFilters,desired),"SALE_FILTERS_CHANGED_BEFORE_SEND")
+        for id in before.inventory do assert(targets[id]or protected[id],"SALE_INVENTORY_CHANGED_BEFORE_SEND")end
+        for id,item in targets do
+            assert(count(before.inventory[id])==item.count and not(before.inventory[id].sub and before.inventory[id].sub.Favourited),"SALE_INVENTORY_CHANGED_BEFORE_SEND")
+        end
+        for id in protected do assert(before.inventory[id]and before.inventory[id].sub and before.inventory[id].sub.Favourited,"SALE_PROTECTION_CHANGED_BEFORE_SEND")end
+        assert(not token.Cancelled,"CANCELLED")
+        c.transactions:Begin({kind="sellBatch",name="fish inventory",count=total,balance=before.money,items=targets,protected=protected,quotedPrice=quote},before)
+        local accepted=c:Invoke(scope,token,remote,entity)
+        if accepted==false then
+            local unchanged=self:Snapshot(scope,token)
+            local same=true
+            for id,item in targets do if count(unchanged.inventory[id])~=item.count then same=false end end
+            if same then c.transactions:Complete()end
+            error("PACKET_SALE_REJECTED")
+        end
+        local after: any=nil
+        local confirmed=Tasks.waitUntil(c.rt,function()
+            after=self:Snapshot(scope,token)
+            for id in targets do if count(after.inventory[id])>0 then return false end end
+            for id,item in protected do if count(after.inventory[id])<item.count then return false end end
+            return if quote==0 then after.money>=before.money else after.money>before.money
+        end,10,token)
+        assert(confirmed.ok,"PACKET_SALE_NOT_CONFIRMED")
+        c.transactions:Complete()
+        c.catches=0
+        return{sold=total,earned=after.money-before.money,transport="packets",requests=1}
+    end)
+    if not token.Cancelled then
+        local restored,restoreError=pcall(function()self:Restore(scope,token)end)
+        if not restored then error(tostring(restoreError))end
+    end
+    if not ok then error(tostring(result))end
+    return result
+end
+return SaleBatch
+
+end
+
 __modules["src/progression/Economy.luau"] = function()
 --!strict
 local Tasks=__require("src/core/Task.luau")
 local Settings=__require("src/progression/Settings.luau")
 local Sales=__require("src/progression/SalesPolicy.luau")
+local SaleBatch=__require("src/progression/SaleBatch.luau")
 local Economy={}
 Economy.__index=Economy
-function Economy.new(client: any,dialogue: any,purchases: any): any return setmetatable({client=client,dialogue=dialogue,purchases=purchases},Economy)end
+function Economy.new(client: any,dialogue: any,purchases: any): any
+    local self=setmetatable({client=client,dialogue=dialogue,purchases=purchases},Economy)
+    self.batch=SaleBatch.new(client,self)
+    return self
+end
+function Economy.Recover(self: any,scope: any,token: any): boolean
+    return self.batch:Recover(scope,token)
+end
 function Economy.saleCandidate(item: any,options: any?,context: any?): boolean
     return Sales.Allowed(item,(options or Settings.Defaults).economy,context)
 end
@@ -7810,6 +8122,7 @@ end
 function Economy.Sell(self: any,scope: any,token: any): any
     local c=self.client
     if not c.options.economy.sell then return{sold=0,reason="Sales disabled"}end
+    if c.options.packets and c.options.packets.sales then return self.batch:Sell(scope,token)end
     local s=c:Observe(scope,token)
     local context=self:SaleContext(s,scope,token)
     local ids={}
@@ -7879,7 +8192,8 @@ function Economy.Seasonal(self: any,bait: string,scope: any,token: any): any
     local owned=ownedGeode(s.inventory)
     if not owned and not c.options.economy.buyGeodes then return{waiting=c.options.baitRetryDelay,reason="Geode purchases disabled"}end
     if not owned and s.money<300+c.options.reserveCoins then return{waiting=c.options.baitRetryDelay,reason="Insufficient money for Coral Geode"}end
-    self.purchases:OpenGeode(scope,token)
+    local amount=math.min(c.options.economy.geodePurchaseAmount,math.floor((s.money-c.options.reserveCoins)/300))
+    self.purchases:OpenGeode(scope,token,math.max(1,amount))
     return{waiting=c.options.baitRetryDelay,reason="Opened one Coral Geode; reevaluate seasonal bait"}
 end
 function Economy.Truffle(self: any,scope: any,token: any): any
@@ -8010,12 +8324,45 @@ function Purchases.Buy(self: any,name: string,region: string,price: number,scope
         GameCall.call(c.env,humanoid.UnequipTools,humanoid)
     end
     if name=="Great Rod of Oscar"then Amulet.Equip(c,scope,token)end
-    c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token,true)
-    self:Confirm(name,total,scope,token,function()
+    local packetMode=c.options.packets and c.options.packets.purchases
+    if packetMode then
+        local kind=if name=="Coral Geode"then "Fish"elseif name=="Lucky Rod"or name=="Great Rod of Oscar"then "Rod"else nil
+        assert(kind,"PACKET_PURCHASE_UNVERIFIED_ITEM: "..name)
+        assert(kind~="Rod"or before.rods[name]==nil,"PURCHASE_ALREADY_OWNED: "..name)
+        local library=c:Module({"shared","modules","library",if kind=="Fish"then "fish"else "rods"},scope,token)
+        local definition=library[name]
+        assert(definition and math.ceil(definition.Price*(definition.BuyMult or 1))==price,"PURCHASE_PRICE_CHANGED: "..name)
+        local utility=c:Module({"shared","utils","FischUtils"},scope,token)
+        local canPurchase: any=utility.CanPurchase
+        assert(type(canPurchase)=="function","PURCHASE_ELIGIBILITY_CONTRACT_CHANGED")
+        local eligibility=c:ReadCall(scope,token,"purchase eligibility",function()
+            return table.pack((canPurchase :: any)(c.player,kind,name))
+        end)
+        assert(eligibility[1]==true,"PURCHASE_NOT_ALLOWED: "..tostring(eligibility[2]))
+        c:ApproachPrompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
+        if name=="Great Rod of Oscar"then assert(Amulet.IsEquipped(c),"OSCAR_AMULET_NOT_EQUIPPED")end
+        local remote=c.rs.events:FindFirstChild("purchase")
+        assert(remote and(remote:IsA("RemoteEvent")or remote:IsA("UnreliableRemoteEvent")),"PURCHASE_REMOTE_UNAVAILABLE")
+        before=c:Observe(scope,token)
+        eligibility=c:ReadCall(scope,token,"fresh purchase eligibility",function()
+            return table.pack((canPurchase :: any)(c.player,kind,name))
+        end)
+        assert(eligibility[1]==true,"PURCHASE_NOT_ALLOWED: "..tostring(eligibility[2]))
+        before=c:Observe(scope,token)
+        assert(kind~="Rod"or before.rods[name]==nil,"PURCHASE_ALREADY_OWNED: "..name)
+        assert(before.money>=total+(if reserve~=nil then reserve else c.options.reserveCoins),"INSUFFICIENT_CURRENCY: reserve protected")
+        assert(not token.Cancelled,"CANCELLED")
+        c.transactions:Begin({kind="purchase",name=name,price=total,amount=quantity,
+            count=Purchases.count(before.inventory,name),owned=before.rods[name]~=nil},before)
+        GameCall.call(c.env,remote.FireServer,remote,name,kind,nil,quantity)
+    else
+        c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token,true)
+        self:Confirm(name,total,scope,token,function()
         if name=="Great Rod of Oscar"then assert(Amulet.IsEquipped(c),"OSCAR_AMULET_NOT_EQUIPPED")end
         c.transactions:Begin({kind="purchase",name=name,price=total,amount=quantity,
             count=Purchases.count(before.inventory,name),owned=before.rods[name]~=nil},before)
-    end,quantity)
+        end,quantity)
+    end
     local confirmed=Tasks.waitUntil(c.rt,function()
         local s=c:Observe(scope,token)
         return s.rods[name]~=nil and before.rods[name]==nil
@@ -8030,23 +8377,73 @@ local function geode(inventory: any): (any,any)
     end
     return nil,nil
 end
-function Purchases.OpenGeode(self: any,scope: any,token: any,amount: number?): any
+function Purchases.OpenGeode(self: any,scope: any,token: any,purchaseAmount: number?): any
     local c=self.client
     local s=c:Observe(scope,token)
     local id,item=geode(s.inventory)
     if not id then
         assert(c.options.economy.buyGeodes,"GEODE_PURCHASE_DISABLED")
-        self:Buy("Coral Geode","geode",300,scope,token,nil,amount or 1)
+        self:Buy("Coral Geode","geode",300,scope,token,nil,purchaseAmount or 1)
         s=c:Observe(scope,token);id,item=geode(s.inventory)
     end
     assert(id and item,"GEODE_NOT_REPLICATED")
     local before=item.sub and item.sub.Stack or 1
+    local packetMode=c.options.packets and c.options.packets.geodeOpening
+    local amountToOpen=if packetMode then math.min(before,c.options.economy.geodeOpenAmount,1000)else 1
     c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
     local equipped=Tasks.waitUntil(c.rt,function()return c.player.Character and c.player.Character:FindFirstChild("Coral Geode")end,6,token)
     assert(equipped.ok,"GEODE_TOOL_NOT_REPLICATED")
     local gui=c.player:FindFirstChild("PlayerGui")
     local over=gui and gui:FindFirstChild("over")
     assert(not(over and over:FindFirstChild("prompt")),"OPEN_PROMPT_ALREADY_OPEN")
+    if packetMode then
+        local inventory=c:Module({"client","legacyControllers","InventoryController"},scope,token)
+        local correct=Tasks.waitUntil(c.rt,function()return inventory.EquippedItemId==id end,6,token)
+        assert(correct.ok,"GEODE_ID_NOT_HELD")
+        local remote=c.rs.events:FindFirstChild("PromptAmount")
+        local getter=c.env.getcallbackvalue
+        assert(remote and remote:IsA("RemoteFunction")and type(getter)=="function","PACKET_OPEN_UNSUPPORTED: getcallbackvalue")
+        local original=GameCall.call(c.env,getter,remote,"OnClientInvoke")
+        assert(type(original)=="function","CRATE_REPLY_CALLBACK_UNAVAILABLE")
+        local replied=false
+        local replyError: any=nil
+        local replyScope=scope:Child()
+        local reply: any
+        reply=function(name: any,heldAmount: any): (number,boolean)
+            local character=c.player.Character
+            local tool=character and character:FindFirstChild("Coral Geode")
+            local link=tool and tool:FindFirstChild("link")
+            if not tool or not tool:IsA("Tool")or(link and link.Value~=id)then return 0,false end
+            if name~="Coral Geode"or replied or token.Cancelled or replyScope:IsClosed()
+                or type(heldAmount)~="number"or heldAmount<amountToOpen or inventory.EquippedItemId~=id then return 0,false end
+            replied=true
+            local ok,err=pcall(function()
+                c.transactions:Begin({kind="open",name="Coral Geode",id=id,count=before,amount=amountToOpen},s)
+            end)
+            if not ok then replyError=err;return 0,false end
+            if token.Cancelled then return 0,false end
+            return amountToOpen,false
+        end
+        replyScope:Add(function()
+            local ok,current=pcall(GameCall.call,c.env,getter,remote,"OnClientInvoke")
+            if ok and current==reply then remote.OnClientInvoke=original end
+        end)
+        remote.OnClientInvoke=reply
+        local activationError: any=nil
+        Tasks.spawn(c.rt,replyScope,function()
+            GameCall.call(c.env,equipped.value.Activate,equipped.value)
+        end,function(err)activationError=err end)
+        local consumed=Tasks.waitUntil(c.rt,function()
+            assert(replyError==nil,tostring(replyError))
+            assert(activationError==nil,tostring(activationError))
+            local current=c:Observe(scope,token).inventory[id]
+            return replied and before-(if current then current.sub and current.sub.Stack or 1 else 0)>=amountToOpen
+        end,12,token)
+        replyScope:Destroy()
+        assert(consumed.ok,"GEODE_OPEN_NOT_CONFIRMED")
+        c.transactions:Complete()
+        return{opened=amountToOpen,transport="packets"}
+    end
     local activation=scope:Child()
     local activationError=nil
     Tasks.spawn(c.rt,activation,function()GameCall.call(c.env,equipped.value.Activate,equipped.value)end,function(err)activationError=err end)
@@ -8092,13 +8489,27 @@ function Store.decode(envelope: any,userId: number): (any,string?)
         end
         if transactions.pending~=nil then
             local p=transactions.pending
-            if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell","sellBatch"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.kind~="xpBoost"and(type(p.name)~="string"or type(p.count)~="number"or p.count<0 or p.count~=p.count or p.count==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if(p.kind=="open"or p.kind=="sell")and type(p.id)~="string"then return nil,"SAVE_TRANSACTION_INVALID"end
+            if p.fixedSelection~=nil and(type(p.fixedSelection)~="boolean"or p.kind~="enchant"or type(p.rod)~="string"or type(p.target)~="string")then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.amount~=nil and(type(p.amount)~="number"or p.amount~=p.amount or p.amount<1 or p.amount%1~=0 or p.amount==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.quotedPrice~=nil and(type(p.quotedPrice)~="number"or p.quotedPrice~=p.quotedPrice or p.quotedPrice<0 or p.quotedPrice==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
-            if p.kind=="sell"and(type(p.balance)~="number"or p.balance~=p.balance or p.balance<0 or p.balance==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if(p.kind=="sell"or p.kind=="sellBatch")and(type(p.balance)~="number"or p.balance~=p.balance or p.balance<0 or p.balance==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if p.kind=="sellBatch"then
+                if type(p.items)~="table"or next(p.items)==nil or type(p.protected)~="table"then return nil,"SAVE_TRANSACTION_INVALID"end
+                for _,items in {p.items,p.protected}do for id,item in items do
+                    if type(id)~="string"or type(item)~="table"or type(item.name)~="string"or type(item.count)~="number"
+                        or item.count<1 or item.count%1~=0 or item.count==math.huge then return nil,"SAVE_TRANSACTION_INVALID"end
+                end end
+            end
         end
+    end
+    if envelope.saleProtection~=nil then
+        local protection=envelope.saleProtection
+        if type(protection)~="table"or protection.version~=1 or type(protection.favourites)~="table"or type(protection.filters)~="table"then return nil,"SAVE_SALE_PROTECTION_INVALID"end
+        for id,value in protection.favourites do if type(id)~="string"or type(value)~="boolean"then return nil,"SAVE_SALE_PROTECTION_INVALID"end end
+        for key,value in protection.filters do if type(key)~="string"or type(value)~="boolean"then return nil,"SAVE_SALE_PROTECTION_INVALID"end end
     end
     return Tables.copy(envelope),nil
 end
@@ -8157,19 +8568,32 @@ function Transactions.Reconcile(self: any,s: any): boolean
         confirmed=(s.rods[p.name]~=nil and not p.owned)or count(s.inventory,p.name)>=(p.count or 0)+(p.amount or 1)
     elseif p.kind=="open"then
         local item=s.inventory[p.id]
-        confirmed=not item or(item.sub and item.sub.Stack or 1)<p.count
+        confirmed=p.count-(if item then item.sub and item.sub.Stack or 1 else 0)>=(p.amount or 1)
     elseif p.kind=="enchant"then
         confirmed=count(s.inventory,p.name)<p.count
+        if p.fixedSelection then
+            confirmed=confirmed and s.rods[p.rod]~=nil and s.rods[p.rod].secondaryEnchant==p.target
+        end
     elseif p.kind=="xpBoost"then confirmed=s.xpBoostRemaining>0 end
     if p.kind=="sell"then
         local item=s.inventory[p.id]
         confirmed=(not item or(item.sub and item.sub.Stack or 1)<p.count)and(if p.quotedPrice==0 then s.money>=p.balance else s.money>p.balance)
+    end
+    if p.kind=="sellBatch"then
+        confirmed=true
+        for id in p.items do if s.inventory[id]and(s.inventory[id].sub and s.inventory[id].sub.Stack or 1)>0 then confirmed=false end end
+        for id,item in p.protected or{}do
+            local current=s.inventory[id]
+            if not current or(current.sub and current.sub.Stack or 1)<item.count then confirmed=false end
+        end
+        if p.quotedPrice==0 then confirmed=confirmed and s.money>=p.balance else confirmed=confirmed and s.money>p.balance end
     end
     if p.kind=="token"then confirmed=(s.mineTokens or 0)>p.count end
     if confirmed then self.data.pending=nil;self:Save();return true end
     return false
 end
 function Transactions.Begin(self: any,intent: any,s: any)
+    assert(not self.store.data.saleProtection or intent.kind=="sellBatch","SALE_PREFERENCES_RESTORE_REQUIRED")
     assert(self:Reconcile(s),"TRANSACTION_UNCERTAIN: "..tostring(self.data.pending and self.data.pending.kind).."; inspect result before authorizing another resource action")
     if intent.kind=="purchase"and intent.name=="Coral Geode"then
         if not self.data.geodeWindow or s.now-self.data.geodeWindow>=3600 then self.data.geodeWindow=s.now;self.data.geodes=0 end
@@ -8238,7 +8662,7 @@ function Enchanting.targetButton(frame: any,rod: string,cancel: boolean?): any
     end
     return nil
 end
-function Enchanting.WatchTarget(self: any,rod: string,scope: any): any
+function Enchanting.WatchTarget(self: any,rod: string,scope: any,token: any?): any
     local c=self.client
     local gui=c.player:FindFirstChild("PlayerGui")
     local prompt=gui and gui:FindFirstChild("PromptConfirmation")
@@ -8246,6 +8670,29 @@ function Enchanting.WatchTarget(self: any,rod: string,scope: any): any
     assert(not(frame and frame.Visible),"ENCHANT_CONFIRMATION_ALREADY_OPEN")
     local work=scope:Child()
     local guard: any={scope=work,confirmed=false,error=nil}
+    if c.options and c.options.packets and c.options.packets.enchanting then
+        local remote=c:Net("Enchant/ConfirmTarget","RemoteFunction")
+        local getter=c.env.getcallbackvalue
+        assert(type(getter)=="function","PACKET_ENCHANT_CONFIRM_UNSUPPORTED")
+        local original=GameCall.call(c.env,getter,remote,"OnClientInvoke")
+        assert(type(original)=="function","ENCHANT_CONFIRM_CALLBACK_UNAVAILABLE")
+        local reply: any
+        reply=function(kind: any,name: any): boolean
+            if work:IsClosed()or(token and token.Cancelled)or guard.confirmed then return false end
+            local equipment=c.sdk.Equipment:Get()
+            if kind~="rod"or name~=rod or not equipment.ok or equipment.value.selectedRod~=rod then
+                guard.error="ENCHANT_TARGET_MISMATCH";return false
+            end
+            guard.confirmed=true
+            return true
+        end
+        work:Add(function()
+            local ok,current=pcall(GameCall.call,c.env,getter,remote,"OnClientInvoke")
+            if ok and current==reply then remote.OnClientInvoke=original end
+        end)
+        remote.OnClientInvoke=reply
+        return guard
+    end
     local owned=nil
     work:Add(function()
         local cancel=owned and Enchanting.targetButton(owned,rod,true)
@@ -8263,6 +8710,61 @@ function Enchanting.WatchTarget(self: any,rod: string,scope: any): any
     end)
     return guard
 end
+function Enchanting.AdminPacket(self: any,rod: string,id: string,tool: any,scope: any,token: any): any
+    local c=self.client
+    assert(c.options.allowEnchanting and c.options.allowAdminRelicForTryhard and rod=="Flimsy Rod","ADMIN_RELIC_NOT_AUTHORIZED")
+    local remote=c:Net("Enchant/SelectEnchant","RemoteFunction")
+    local getter=c.env.getcallbackvalue
+    assert(type(getter)=="function","PACKET_ADMIN_SELECTION_UNSUPPORTED")
+    local original=GameCall.call(c.env,getter,remote,"OnClientInvoke")
+    assert(type(original)=="function","ADMIN_SELECTION_CALLBACK_UNAVAILABLE")
+    local before=c:Observe(scope,token)
+    local count=Purchases.count(before.inventory,"Admin Relic")
+    assert(before.inventory[id]and before.inventory[id].name=="Admin Relic"and count>0,"ADMIN_RELIC_NOT_OWNED")
+    local work=scope:Child()
+    local targetGuard=self:WatchTarget(rod,work,token)
+    local used=false
+    local failure: any=nil
+    local reply: any
+    reply=function(choices: any): string?
+        if work:IsClosed()or token.Cancelled or used then return nil end
+        local equipment=c.sdk.Equipment:Get()
+        local inventory=c:Module({"client","legacyControllers","InventoryController"},scope,token)
+        local character=c.player.Character
+        if type(choices)~="table"or not table.find(choices,"Tryhard")then
+            failure="ADMIN_TRYHARD_NOT_AVAILABLE";return nil
+        end
+        if not equipment.ok or equipment.value.selectedRod~=rod or inventory.EquippedItemId~=id
+            or not character or character:FindFirstChild("Admin Relic")~=tool then
+            failure="ADMIN_ENCHANT_TARGET_CHANGED";return nil
+        end
+        used=true
+        local ok,err=pcall(function()
+            c.transactions:Begin({kind="enchant",name="Admin Relic",count=count,rod=rod,target="Tryhard",fixedSelection=true},before)
+        end)
+        if not ok then failure=err;return nil end
+        if token.Cancelled then return nil end
+        return "Tryhard"
+    end
+    work:Add(function()
+        local ok,current=pcall(GameCall.call,c.env,getter,remote,"OnClientInvoke")
+        if ok and current==reply then remote.OnClientInvoke=original end
+    end)
+    remote.OnClientInvoke=reply
+    Tasks.spawn(c.rt,work,function()GameCall.call(c.env,tool.Activate,tool)end,function(err)failure=err end)
+    local applied=Tasks.waitUntil(c.rt,function()
+        assert(failure==nil,tostring(failure))
+        assert(targetGuard.error==nil,tostring(targetGuard.error))
+        local after=c:Observe(scope,token)
+        return used and Purchases.count(after.inventory,"Admin Relic")<count
+            and after.rods[rod]and after.rods[rod].secondaryEnchant=="Tryhard"
+    end,10,token)
+    work:Destroy()
+    assert(applied.ok,"ADMIN_TRYHARD_APPLICATION_NOT_CONFIRMED: "..tostring(failure or""))
+    c.transactions:Complete()
+    return{rod=rod,secondaryEnchant="Tryhard",relic="Admin Relic",transport="packets"}
+end
+
 function Enchanting.AdminTryhard(self: any,rod: string,scope: any,token: any): any
     local c,d=self.client,self.dialogue
     assert(c.options.allowEnchanting and c.options.allowAdminRelicForTryhard,"ADMIN_RELIC_NOT_AUTHORIZED")
@@ -8286,6 +8788,7 @@ function Enchanting.AdminTryhard(self: any,rod: string,scope: any,token: any): a
     assert(equipped.ok,"ADMIN_RELIC_NOT_HELD")
     local tool=c.player.Character:FindFirstChild("Admin Relic")
     assert(tool and tool:IsA("Tool"),"ADMIN_RELIC_TOOL_UNAVAILABLE")
+    if c.options.packets and c.options.packets.enchanting then return self:AdminPacket(rod,id,tool,scope,token)end
     GameCall.call(c.env,tool.Activate,tool)
     local opened=Tasks.waitUntil(c.rt,function()local ui=menu();return if ui and ui.Visible then ui else nil end,6,token)
     assert(opened.ok,"ADMIN_ENCHANT_MENU_NOT_OPENED")
@@ -8307,7 +8810,7 @@ function Enchanting.AdminTryhard(self: any,rod: string,scope: any,token: any): a
     local before=c:Observe(scope,token)
     assert(before.selectedRod==rod and before.inventory[id]and before.inventory[id].name=="Admin Relic","ADMIN_ENCHANT_TARGET_CHANGED")
     local count=Purchases.count(before.inventory,"Admin Relic")
-    c.transactions:Begin({kind="enchant",name="Admin Relic",count=count,rod=rod,target="Tryhard"},before)
+    c.transactions:Begin({kind="enchant",name="Admin Relic",count=count,rod=rod,target="Tryhard",fixedSelection=true},before)
     assert(Enchanting.adminSelection(ui)=="Tryhard","ADMIN_ENCHANT_SELECTION_CHANGED")
     d:Press(confirm,scope,token,3)
     local applied=Tasks.waitUntil(c.rt,function()
@@ -8414,7 +8917,7 @@ function Enchanting.Ensure(self: any,rod: string,primary: string,secondary: stri
     local before=Purchases.count(s.inventory,relic)
     -- Interact can synchronously request Enchant/ConfirmTarget from the client.
     -- Its first-use UI must be handled while InvokeServer is waiting.
-    local target=self:WatchTarget(rod,scope)
+    local target=self:WatchTarget(rod,scope,token)
     c.transactions:Begin({kind="enchant",name=relic,count=before,rod=rod,target=desired},s)
     local accepted=c:Invoke(scope,token,c:Net("EnchantAltar/Interact","RemoteFunction"),item.name)
     assert(not target.error,"ENCHANT_TARGET_CONFIRMATION_FAILED: "..tostring(target.error))
@@ -8688,6 +9191,7 @@ function Controller.new(options: any?,injected: any?): any
     self.Changed=Signal.new(function(err)sdk.Logger:Write("error","Progression UI handler failed",{error=err})end)
     self.lifetime:Add(function()self.Changed:Destroy()end)
     self.client=Client.new(sdk,settings)
+    self.client.recoveryScope=self.lifetime
     self.dialogue=Dialogue.new(self.client,self.lifetime)
     self.fishing=Fishing.new(self.client)
     self.boat=Boat.new(self.client)
@@ -8769,6 +9273,7 @@ function Controller.GetStatus(self: any): any
     result.saveAvailable=self.store.available
     result.persistenceError=self.store.lastError
     result.pendingTransaction=Tables.copy(self.transactions.data.pending)
+    result.saleRestorationPending=self.store.data.saleProtection~=nil
     result.idle=Tables.copy(self.idle)
     result.resources=self.runScope and self.runScope:Count()or 0
     return result
@@ -8844,6 +9349,10 @@ function Controller.Start(self: any): boolean
             local actionScope=runScope:Child()
             actionScope:Add(function()self.dialogue:Close()end)
             local ok,err=pcall(function()
+                if self.store.data.saleProtection then
+                    self.status.task="restoreSales";self.status.reason="Restoring saved sale preferences";self:Emit()
+                    self.economy:Recover(actionScope,token)
+                end
                 local s=self.client:Observe(actionScope,token)
                 s.retryBaitAt=self.retryBaitAt
                 s.retryBoostAt=self.retryBoostAt
