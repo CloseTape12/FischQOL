@@ -6132,7 +6132,7 @@ Settings.Defaults = {
     },
     economy = {
         buyLucky = true, buyOscar = true, buyXP = true, buyGeodes = true, sell = true,
-        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 0, geodePurchaseAmount = 1000, geodeOpenAmount = 1,
+        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 0, geodePurchaseAmount = 1000, geodeOpenAll = true, geodeOpenAmount = 1,
         saleNames = {"Canopy Dartfish","Frostpetal Minnow","Pollen Guppy","Rotwood Perch","Amberleaf Carp","Bloomfin Trout","Harvest Sunfish","Hoarfrost Pike","Sapflow Eel","Sunleaf Sunfish","Icebloom Koi","Petaldrift Koi","Duskbriar Gar","Glacial Bark Gar","Thicket Leviabass","Verdant Spiritfish","Floraseer Sturgeon","Glaciaseer Sturgeon","Solarseer Sturgeon","Umbraleaf Sturgeon","Captain's Goldfish","Pirate Captain's Goldfish"},
     },
     packets = { purchases = true, sales = true, geodeOpening = true, dialogue = true, enchanting = true, requestInterval = 0.1 },
@@ -8228,7 +8228,7 @@ function Purchases.count(items: any,name: string): number
 end
 function Purchases.matchesQuestion(question: string,item: string,price: number?,amount: number?): boolean
     local quantity=amount or 1
-    if not price then return quantity==1 and question=="Open x1 ["..item.."]?"end
+    if not price then return question=="Open x"..tostring(quantity).." ["..item.."]?"end
     local text=question:gsub(",","")
     local tail="["..item.."] for "..tostring(price).." C$?"
     return(quantity==1 and text=="Are you sure you would like to purchase "..tail)
@@ -8238,7 +8238,6 @@ function Purchases.Confirm(self: any,item: string,price: number?,scope: any,toke
     local c=self.client
     local quantity=amount or 1
     assert(quantity%1==0 and quantity>=1 and quantity<=1000,"INVALID_PURCHASE_AMOUNT")
-    assert(price~=nil or quantity==1,"BULK_OPEN_NOT_SUPPORTED")
     local found=Tasks.waitUntil(c.rt,function()
         local gui=c.player:FindFirstChild("PlayerGui")
         local over=gui and gui:FindFirstChild("over")
@@ -8390,7 +8389,7 @@ function Purchases.OpenGeode(self: any,scope: any,token: any,purchaseAmount: num
     assert(id and item,"GEODE_NOT_REPLICATED")
     local before=item.sub and item.sub.Stack or 1
     local packetMode=c.options.packets and c.options.packets.geodeOpening
-    local amountToOpen=if packetMode then math.min(before,c.options.economy.geodeOpenAmount,1000)else 1
+    local amountToOpen=math.min(before,if c.options.economy.geodeOpenAll then 1000 else c.options.economy.geodeOpenAmount,1000)
     c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
     local equipped=Tasks.waitUntil(c.rt,function()return c.player.Character and c.player.Character:FindFirstChild("Coral Geode")end,6,token)
     assert(equipped.ok,"GEODE_TOOL_NOT_REPLICATED")
@@ -8450,16 +8449,16 @@ function Purchases.OpenGeode(self: any,scope: any,token: any,purchaseAmount: num
     Tasks.spawn(c.rt,activation,function()GameCall.call(c.env,equipped.value.Activate,equipped.value)end,function(err)activationError=err end)
     self:Confirm("Coral Geode",nil,scope,token,function()
         assert(not activationError,tostring(activationError))
-        c.transactions:Begin({kind="open",name="Coral Geode",id=id,count=before},s)
-    end)
+        c.transactions:Begin({kind="open",name="Coral Geode",id=id,count=before,amount=amountToOpen},s)
+    end,amountToOpen)
     local consumed=Tasks.waitUntil(c.rt,function()
         local current=c:Observe(scope,token).inventory[id]
-        return not current or(current.sub and current.sub.Stack or 1)<before
+        return before-(if current then current.sub and current.sub.Stack or 1 else 0)>=amountToOpen
     end,12,token)
     activation:Destroy()
     assert(consumed.ok,"GEODE_OPEN_NOT_CONFIRMED")
     c.transactions:Complete()
-    return{opened=1}
+    return{opened=amountToOpen}
 end
 return Purchases
 
