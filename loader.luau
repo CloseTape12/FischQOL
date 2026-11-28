@@ -6115,7 +6115,7 @@ Settings.Defaults = {
     boatName="Rowboat",boatAutoSpawn=true,
     route = {
         targetStage = 4, earlyLevel = 30, oscarLevel = 250, oscarCoins = 2500000, tryhardLevel = 1000,
-        requireToucan = true, completeMerlin = true, maintainXP = true,
+        requireToucan = true, completeMerlin = true, maintainXP = true, maintainMerlinBoosts = true,
         earlySpot = "everturn", middleSpot = "everturn", finalSpot = "freshwater",
     },
     enchanting = {
@@ -6128,11 +6128,11 @@ Settings.Defaults = {
     },
     bait = {
         preferred = {Spring = "Phantom Leech", Summer = "Super Flakes", Autumn = "Night Shrimp", Winter = "Golden Shrimp Bait"},
-        excluded = {"Garbage", "None", "Tryhard Worm"}, fallback = true, collectPickups = true,
+        excluded = {"Garbage", "None", "Tryhard Worm"}, fallback = true, collectPickups = true, acquireFromLevel = 30,
         seasonalGeodes = true, geodeSeasons = {"Summer", "Autumn"}, finalBait = "Truffle Worm", finalMinimum = 1,
     },
     economy = {
-        buyLucky = true, buyOscar = true, buyXP = true, buyGeodes = true, sell = true,
+        buyLucky = true, buyOscar = true, buyXP = true, buyLuck = true, buyLure = true, buyGeodes = true, sell = true,
         sellAllFish = true, respectSaleFilters = false, maxFishPrice = 0, favouriteFishAbove = 100000, geodePurchaseAmount = 1000, geodeOpenAll = true, geodeOpenAmount = 1,
         saleNames = {"Canopy Dartfish","Frostpetal Minnow","Pollen Guppy","Rotwood Perch","Amberleaf Carp","Bloomfin Trout","Harvest Sunfish","Hoarfrost Pike","Sapflow Eel","Sunleaf Sunfish","Icebloom Koi","Petaldrift Koi","Duskbriar Gar","Glacial Bark Gar","Thicket Leviabass","Verdant Spiritfish","Floraseer Sturgeon","Glaciaseer Sturgeon","Solarseer Sturgeon","Umbraleaf Sturgeon","Captain's Goldfish","Pirate Captain's Goldfish"},
     },
@@ -6236,6 +6236,7 @@ function Settings.validate(patch: any): string?
     for _,value in {route.earlyLevel,route.oscarLevel,route.tryhardLevel,route.oscarCoins}do
         if value%1~=0 then return "Route levels and balances must be integers"end
     end
+    if values.bait.acquireFromLevel%1~=0 then return "bait.acquireFromLevel must be an integer"end
     if values.bait.finalMinimum%1~=0 then return "bait.finalMinimum must be an integer"end
     for _,spot in {route.earlySpot,route.middleSpot,route.finalSpot}do
         if not table.find({"starter","everturn","freshwater"},spot)then return "Unsupported fishing spot: "..spot end
@@ -6371,7 +6372,9 @@ end
 function Route.next(s: any, options: any): any
     local route=options.route
     local function action(stage: number, id: string, reason: string, extras: any?): any
-        return { stage = stage, id = id, reason = reason, params = extras or {} }
+        local params=extras or{}
+        if id=="farm"then params.allowBaitAcquisition=s.level>=options.bait.acquireFromLevel end
+        return { stage = stage, id = id, reason = reason, params = params }
     end
     if not s.ready then return action(0, "wait", s.readError or "Waiting for replicated data") end
     if not s.alive then return action(0, "wait", "Waiting for character respawn") end
@@ -6391,6 +6394,15 @@ function Route.next(s: any, options: any): any
     if route.completeMerlin and Route.shardCount(s.shards) < 4 then return action(2, "merlin", "Return four distinct shards") end
     if route.maintainXP and options.economy.buyXP and Route.shardCount(s.shards)>=4 and s.xpBoostRemaining <= 0 and s.money >= options.xpCost and s.now >= (s.retryBoostAt or 0) then
         return action(if s.rods["Tryhard Rod"]or s.level>=1000 and s.rods["Great Rod of Oscar"]then 4 elseif s.rods["Great Rod of Oscar"]then 3 else 2, "xpBoost", "Buy one 30-minute XP boost")
+    end
+    if s.rods["Tryhard Rod"]and route.maintainMerlinBoosts and Route.shardCount(s.shards)>=4 then
+        for _,buff in {{id="luckBoost",key="Luck",enabled=options.economy.buyLuck,retry=s.retryLuckAt},
+            {id="lureBoost",key="Lure",enabled=options.economy.buyLure,retry=s.retryLureAt}}do
+            if buff.enabled and(s.merlinBoosts and s.merlinBoosts[buff.key]or 0)<=0
+                and s.money>=5000+options.reserveCoins and s.now>=(buff.retry or 0)then
+                return action(4,buff.id,"Maintain Merlin "..buff.key.." boost after Tryhard Rod")
+            end
+        end
     end
     if route.targetStage==2 and not s.rods["Lucky Rod"]then
         if options.economy.buyLucky and s.money<4500 and s.rods["Flimsy Rod"]then
@@ -6624,6 +6636,36 @@ return Sales
 
 end
 
+__modules["src/progression/MerlinBoosts.luau"] = function()
+--!strict
+export type Definition={item: string,effect: string,minimum: number,flag: string,cost: number}
+local definitions: {[string]: Definition}={
+    XP={item="Temporary XP Boost",effect="XpMultiply",minimum=1.2,flag="buyXP",cost=5000},
+    Luck={item="Temporary Luck Boost",effect="Luck",minimum=0,flag="buyLuck",cost=5000},
+    Lure={item="Temporary Lure Boost",effect="Lure",minimum=0,flag="buyLure",cost=5000},
+}
+local Boosts={Definitions=definitions}
+function Boosts.Read(effects: any,now: number): any
+    local result: {[string]: number}={XP=0,Luck=0,Lure=0}
+    for key,definition in Boosts.Definitions do
+        for _,effect in effects or{}do
+            local value=effect.Data and effect.Data.BoostValue
+            if effect.Id==definition.effect and type(effect.EndTime)=="number"and type(value)=="number"
+                and value>0 and value>=definition.minimum then
+                result[key]=math.max(result[key],effect.EndTime-now)
+            end
+        end
+    end
+    return result
+end
+function Boosts.Remaining(snapshot: any,key: string): number
+    if key=="XP"then return snapshot.xpBoostRemaining or 0 end
+    return snapshot.merlinBoosts and snapshot.merlinBoosts[key]or 0
+end
+return Boosts
+
+end
+
 __modules["src/progression/Client.luau"] = function()
 --!strict
 local Tasks = __require("src/core/Task.luau")
@@ -6633,6 +6675,7 @@ local QuestState=__require("src/progression/QuestState.luau")
 local Locations: any = __require("src/progression/Locations.luau")
 local Policy=__require("src/progression/EnchantPolicy.luau")
 local Sales=__require("src/progression/SalesPolicy.luau")
+local MerlinBoosts=__require("src/progression/MerlinBoosts.luau")
 local Client = {}
 Client.__index = Client
 
@@ -6864,14 +6907,8 @@ function Client.Observe(self: any, scope: any, token: any): any
     end end
     local sunstone = data.SunstoneExpansion or {}
     local companion = data.Companions or {}
-    local boost = 0
     local status = self:Module({"client","legacyControllers","StatusEffectsController"}, scope, token)
-    -- Conservatively retain any active >=20% XP effect instead of double-buying an existing boost.
-    for _, effect in status._replicator.Data or {} do
-        if effect.Id == "XpMultiply" and effect.EndTime and effect.Data and (effect.Data.BoostValue or 0) >= 1.2 then
-            boost = math.max(boost, effect.EndTime - self.workspace:GetServerTimeNow())
-        end
-    end
+    local boosts=MerlinBoosts.Read(status._replicator.Data,self.workspace:GetServerTimeNow())
     local quests = {}
     for _, key in {"QuestActive","QuestFinished","Quests","Cache"} do
         local folder = self.sdk.Paths.stats(self.rt).Parent:FindFirstChild(key)
@@ -6932,7 +6969,7 @@ function Client.Observe(self: any, scope: any, token: any): any
         money = equip.value.currency or player.value.currency or 0, rods = data.Rods, companions = companion.Owned or {},
         companion = companion.Equipped, baits = baits, season = world.value.season or "", cycle=world.value.cycle, shards = sunstone.ShardsGiven or {},
         merlinProgress = sunstone.MerlinQuestProgress or 0, riftUsed = sunstone.LastPersonalRiftUsed or 0,
-        xpBoostRemaining = boost, now = self.workspace:GetServerTimeNow(), quests = quests,
+        xpBoostRemaining = boosts.XP, merlinBoosts=boosts, now = self.workspace:GetServerTimeNow(), quests = quests,
         selectedRod=equip.value.selectedRod,heldRod=equip.value.heldRod,selectedBait=equip.value.selectedBait,
         inventory = dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}, sunstone = sunstone,questStates=questStates,
         enchantDefinitions=enchantDefinitions,cosmicPickupAvailable=cosmicPickupAvailable,
@@ -7535,6 +7572,8 @@ __modules["src/progression/Merlin.luau"] = function()
 --!strict
 local Tasks=__require("src/core/Task.luau")
 local Route=__require("src/progression/Route.luau")
+local Boosts=__require("src/progression/MerlinBoosts.luau")
+local GameCall=__require("src/progression/GameCall.luau")
 local Merlin={}
 Merlin.__index=Merlin
 local colors={Blue="blue",Green="green",Red="red",Purple="pink"}
@@ -7617,36 +7656,48 @@ function Merlin.Step(self: any,scope: any,token: any): any
     return {completed=color}
 end
 
-function Merlin.BuyXP(self: any,scope: any,token: any): any
+function Merlin.BuyBoost(self: any,key: string,scope: any,token: any): any
     local c,d=self.client,self.dialogue
+    local definition=assert(Boosts.Definitions[key],"UNKNOWN_MERLIN_BOOST")
     local s=c:Observe(scope,token)
-    if s.xpBoostRemaining>0 then return {alreadyActive=true} end
-    if not c.options.economy.buyXP then return{waiting=c.options.baitRetryDelay,reason="XP purchases disabled"}end
+    if Boosts.Remaining(s,key)>0 then return{alreadyActive=true,boost=key}end
+    if not c.options.economy[definition.flag]then return{waiting=c.options.baitRetryDelay,reason=key.." purchases disabled"}end
+    if key~="XP"then assert(s.rods["Tryhard Rod"],"MERLIN_BUFF_REQUIRES_TRYHARD")end
     assert(Route.shardCount(s.shards)>=4,"MERLIN_SHOP_LOCKED")
-    assert(s.money>=c.options.xpCost,"INSUFFICIENT_CURRENCY")
+    local reserve=if key=="XP"then 0 else c.options.reserveCoins
+    assert(s.money>=definition.cost+reserve,"INSUFFICIENT_CURRENCY")
+    if c.transactions.data and c.transactions.data.pending then
+        assert(c.transactions:Reconcile(s),"TRANSACTION_UNCERTAIN: review before buying a Merlin boost")
+    end
     d:Close()
+    local character=c.player and c.player.Character
+    local tool=character and character:FindFirstChildOfClass("Tool")
+    local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+    if tool and tool:FindFirstChild("bobber")and humanoid then GameCall.call(c.env,humanoid.UnequipTools,humanoid)end
     d:Open("Merlin","merlin",scope,token)
-    local marker="shop_item_Temporary XP Boost"
+    local marker="shop_item_"..definition.item
     local priceVerified=false
     for _,node in d.packet.config.dialog do
         if node.cs_await==marker and type(node.text)=="string"then
             local amounts={}
             for amount in string.gmatch(node.text :: string,"([%d,]+)C%$")do table.insert(amounts,tonumber((amount:gsub(",",""))))end
-            priceVerified=#amounts==1 and amounts[1]==5000
+            priceVerified=#amounts==1 and amounts[1]==definition.cost
         end
     end
-    assert(priceVerified,"XP_PRICE_OR_SHOP_CONTRACT_CHANGED")
+    assert(priceVerified,if key=="XP"then"XP_PRICE_OR_SHOP_CONTRACT_CHANGED"else"MERLIN_BOOST_PRICE_OR_SHOP_CONTRACT_CHANGED: "..key)
     local current=c:Observe(scope,token)
-    if current.xpBoostRemaining>0 then return {alreadyActive=true}end
-    c.transactions:Begin({kind="xpBoost"},current)
-    -- Fresh server packet identifies this one XP item's Deal callback. The
-    -- generic "another"/"entire stock" callbacks are never invoked.
+    if Boosts.Remaining(current,key)>0 then return{alreadyActive=true,boost=key}end
+    assert(current.money>=definition.cost+reserve,"INSUFFICIENT_CURRENCY")
+    if key~="XP"then assert(current.rods["Tryhard Rod"],"MERLIN_BUFF_REQUIRES_TRYHARD")end
+    assert(not token.Cancelled,"CANCELLED")
+    c.transactions:Begin(if key=="XP"then{kind="xpBoost"}else{kind="merlinBoost",name=key,count=0,boost=key},current)
     d:Callback(marker,"Deal.",scope,token)
-    local confirmed=Tasks.waitUntil(c.rt,function()return c:Observe(scope,token).xpBoostRemaining>0 end,8,token)
-    assert(confirmed.ok,"XP_BOOST_NOT_CONFIRMED")
+    local confirmed=Tasks.waitUntil(c.rt,function()return Boosts.Remaining(c:Observe(scope,token),key)>0 end,8,token)
+    assert(confirmed.ok,if key=="XP"then"XP_BOOST_NOT_CONFIRMED"else"MERLIN_BOOST_NOT_CONFIRMED: "..key)
     c.transactions:Complete()
-    return {remaining=c:Observe(scope,token).xpBoostRemaining}
+    return{boost=key,remaining=Boosts.Remaining(c:Observe(scope,token),key)}
 end
+function Merlin.BuyXP(self: any,scope: any,token: any): any return self:BuyBoost("XP",scope,token)end
 return Merlin
 
 end
@@ -8516,9 +8567,10 @@ function Store.decode(envelope: any,userId: number): (any,string?)
         end
         if transactions.pending~=nil then
             local p=transactions.pending
-            if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell","sellBatch","sellAll"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
+            if type(p)~="table"or not table.find({"purchase","open","enchant","xpBoost","token","sell","sellBatch","sellAll","merlinBoost"},p.kind)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.kind~="xpBoost"and(type(p.name)~="string"or type(p.count)~="number"or p.count<0 or p.count~=p.count or p.count==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if(p.kind=="open"or p.kind=="sell")and type(p.id)~="string"then return nil,"SAVE_TRANSACTION_INVALID"end
+            if p.kind=="merlinBoost"and not table.find({"Luck","Lure"},p.boost)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.fixedSelection~=nil and(type(p.fixedSelection)~="boolean"or p.kind~="enchant"or type(p.rod)~="string"or type(p.target)~="string")then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.amount~=nil and(type(p.amount)~="number"or p.amount~=p.amount or p.amount<1 or p.amount%1~=0 or p.amount==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
             if p.quotedPrice~=nil and(type(p.quotedPrice)~="number"or p.quotedPrice~=p.quotedPrice or p.quotedPrice<0 or p.quotedPrice==math.huge)then return nil,"SAVE_TRANSACTION_INVALID"end
@@ -8623,6 +8675,7 @@ function Transactions.Reconcile(self: any,s: any): boolean
         end
         confirmed=removed>0 and s.money>=p.balance
     end
+    if p.kind=="merlinBoost"then confirmed=s.merlinBoosts~=nil and(s.merlinBoosts[p.boost]or 0)>0 end
     if p.kind=="token"then confirmed=(s.mineTokens or 0)>p.count end
     if confirmed then self.data.pending=nil;self:Save();return true end
     return false
@@ -9222,7 +9275,7 @@ function Controller.new(options: any?,injected: any?): any
     local created=SDK.new({runtime=injected,config={allowGameModules=true,logLevel=settings.logLevel}})
     assert(created.ok,created.error and created.error.message)
     local sdk: any=created.value
-    local self: any=setmetatable({sdk=sdk,settings=settings,lifetime=Scope.new(),runScope=nil,state="stopped",status={stage=0,task="idle",reason="Press Start"},retry={},retryBaitAt=0,retryBoostAt=0},Controller)
+    local self: any=setmetatable({sdk=sdk,settings=settings,lifetime=Scope.new(),runScope=nil,state="stopped",status={stage=0,task="idle",reason="Press Start"},retry={},retryBaitAt=0,retryBoostAt=0,retryLuckAt=0,retryLureAt=0},Controller)
     self.Changed=Signal.new(function(err)sdk.Logger:Write("error","Progression UI handler failed",{error=err})end)
     self.lifetime:Add(function()self.Changed:Destroy()end)
     self.client=Client.new(sdk,settings)
@@ -9269,7 +9322,7 @@ function Controller.Configure(self: any,patch: any): any
     assert(configured.ok,configured.error and configured.error.message)
     self.settings=settings
     self.client.options=settings
-    self.retry={};self.retryBaitAt=0;self.retryBoostAt=0
+    self.retry={};self.retryBaitAt=0;self.retryBoostAt=0;self.retryLuckAt=0;self.retryLureAt=0
     self.fishing.spot=nil
     self.economy.saleRemaining=nil
     self.store.available=settings.save and self.client.rt.capabilities.fileRead and self.client.rt.capabilities.fileWrite
@@ -9325,6 +9378,7 @@ function Controller.Refresh(self: any,scope: any,token: any)
     self.status.shards=Route.shardCount(s.shards)
     self.status.riftCooldown=math.max(0,300-(s.now-s.riftUsed))
     self.status.xpBoostRemaining=s.xpBoostRemaining
+    self.status.merlinBoosts=Tables.copy(s.merlinBoosts)
     self.status.questStates=Tables.copy(s.questStates)
     if self.state=="stopped"and self.status.task=="idle"then self.status.stage=Route.next(s,self.settings).stage end
     self:Emit()
@@ -9345,6 +9399,8 @@ function Controller.Execute(self: any,action: any,scope: any,token: any): any
     elseif id=="equipToucan"then return self.companions:Equip(scope,token)
     elseif id=="merlin"then return self.merlin:Step(scope,token)
     elseif id=="xpBoost"then return self.merlin:BuyXP(scope,token)
+    elseif id=="luckBoost"then return self.merlin:BuyBoost("Luck",scope,token)
+    elseif id=="lureBoost"then return self.merlin:BuyBoost("Lure",scope,token)
     elseif id=="buyLucky"then return self.quests:BuyLucky(scope,token)
     elseif id=="oscar"then return self.quests:Oscar(scope,token)
     elseif id=="tryhard"then return self.quests:Tryhard(scope,token)
@@ -9354,6 +9410,9 @@ function Controller.Execute(self: any,action: any,scope: any,token: any): any
     elseif id=="sell"then return self.economy:Sell(scope,token)
     elseif id=="farm"then
         if not action.params.bait then
+            if action.params.allowBaitAcquisition==false then
+                return self.fishing:Catch(action.params.rod,"None",action.params.spot,scope,token)
+            end
             -- Free Lost Jungle pickups supply a legal fallback instead of silently selecting Garbage.
             if not self.settings.bait.collectPickups then return{waiting=self.settings.baitRetryDelay,reason="No permitted bait; pickup collection disabled"}end
             return self.companions:CollectBait(scope,token)
@@ -9395,11 +9454,12 @@ function Controller.Start(self: any): boolean
                 end
                 s.retryBaitAt=self.retryBaitAt
                 s.retryBoostAt=self.retryBoostAt
+                s.retryLuckAt=self.retryLuckAt;s.retryLureAt=self.retryLureAt
                 local action=self:Plan(s)
                 self.status={stage=action.stage,task=action.id,reason=action.reason,level=s.level,money=s.money,
                     rod=s.selectedRod,heldRod=s.heldRod,enchant=s.rods and s.rods[s.selectedRod]and s.rods[s.selectedRod].enchant,selectedBait=s.selectedBait,questStates=Tables.copy(s.questStates),
                     companion=s.companion,season=s.season,baits=Tables.copy(s.baits),shards=Route.shardCount(s.shards),
-                    riftCooldown=s.riftUsed and math.max(0,300-(s.now-s.riftUsed)),xpBoostRemaining=s.xpBoostRemaining}
+                    riftCooldown=s.riftUsed and math.max(0,300-(s.now-s.riftUsed)),xpBoostRemaining=s.xpBoostRemaining,merlinBoosts=Tables.copy(s.merlinBoosts)}
                 local retry=self.retry[action.id]
                 if retry and retry.at>s.now then
                     self.status.reason=retry.error
@@ -9414,6 +9474,8 @@ function Controller.Start(self: any): boolean
                 self.retry[action.id]=nil
                 if action.id=="seasonalBait"then self.retryBaitAt=self.client.workspace:GetServerTimeNow()+self.settings.baitRetryDelay end
                 if action.id=="xpBoost"then self.retryBoostAt=s.now+30 end
+                if action.id=="luckBoost"then self.retryLuckAt=self.client.workspace:GetServerTimeNow()+30 end
+                if action.id=="lureBoost"then self.retryLureAt=self.client.workspace:GetServerTimeNow()+30 end
                 self.status.result=Tables.copy(result)
                 if result.waiting then self.status.reason=result.reason;self.status.retryAt=s.now+result.waiting end
                 self.store:Save(nil,{action=action.id,at=s.now,result=result})
@@ -9430,6 +9492,8 @@ function Controller.Start(self: any): boolean
                 self.retry[key]={attempts=attempts,at=self.client.workspace:GetServerTimeNow()+delay,error=message}
                 if key=="seasonalBait"then self.retryBaitAt=self.client.workspace:GetServerTimeNow()+self.settings.baitRetryDelay end
                 if key=="xpBoost"then self.retryBoostAt=self.client.workspace:GetServerTimeNow()+math.max(30,delay)end
+                if key=="luckBoost"then self.retryLuckAt=self.client.workspace:GetServerTimeNow()+math.max(30,delay)end
+                if key=="lureBoost"then self.retryLureAt=self.client.workspace:GetServerTimeNow()+math.max(30,delay)end
                 self.status.reason=message;self.status.retryAt=self.retry[key].at
                 self.sdk.Logger:Write("warn","Progression action deferred",{task=key,error=message,retrySeconds=delay})
                 self:Emit()
