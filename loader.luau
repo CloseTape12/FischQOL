@@ -5971,6 +5971,7 @@ function Planner.Candidates(snapshot: any,definitions: any,options: any,reserved
         local why: string?=nil
         if not info or info.IsCrate then why="unsupported item"
         elseif contains(options.excludedNames,item.name)then why="excluded by config"
+        elseif contains(snapshot.profile.CosmeticFishIndex,id)then why="cosmetic placement protected"
         elseif reserved and reserved[id]then why="reserved for another operation"
         elseif not selected[id]and info.Rarity=="Relic"and not options.allowRelics then why="relic reserved for progression"
         elseif sub.Favourited and not selected[id]and not(if fragment then options.allowFavouriteFragments else options.allowFavouriteFish)then why="favourite protected"
@@ -6010,6 +6011,15 @@ local function idsOf(node: any,groups: any): {string}
 end
 function Planner.Plan(snapshot: any,definitions: any,options: any,evaluate: Evaluator,reserved: any?,check: (() -> ())?): any
     if snapshot.unresolvedIds and#snapshot.unresolvedIds>0 then return{blocked=true,reason="Placed inventory IDs not fully replicated",reservedIds=currentSet(snapshot)}end
+    snapshot=Tables.copy(snapshot);reserved=Tables.copy(reserved or{})
+    local cosmeticIds={};local cosmeticLimit=math.max(0,snapshot.profile.FishSlotsUnlocked-options.fragmentPrioritySlots)
+    if options.cosmeticsEnabled then
+        for _,id in options.cosmeticFishIds do
+            if snapshot.inventory[id]and not reserved[id]and not contains(snapshot.profile.CosmeticFishIndex,id)and#snapshot.profile.CosmeticFishIndex<cosmeticLimit then
+                table.insert(snapshot.profile.CosmeticFishIndex,id);table.insert(cosmeticIds,id);reserved[id]=true
+            end
+        end
+    end
     local pool=Planner.Candidates(snapshot,definitions,options,reserved)
     if pool.truncated then return{blocked=true,reason=pool.reason,reservedIds={},pool=pool}end
     local groups: any={};local names={};local candidatesById={};local selected=currentSet(snapshot)
@@ -6107,7 +6117,9 @@ function Planner.Plan(snapshot: any,definitions: any,options: any,evaluate: Eval
     if#remove>0 and gain<options.minImprovement and not newPriority then
         add={};remove={};target=Tables.copy(snapshot.profile.FishIndex);targetSet=selected;profit=currentProfit;gain=0
     end
-    return{targetIds=target,priorityIds=priorityIds,missingFragmentSlots=missing,add=add,remove=remove,
+    local reserveIds=Tables.copy(target)
+    for _,id in snapshot.profile.CosmeticFishIndex do if snapshot.inventory[id]and not table.find(reserveIds,id)then table.insert(reserveIds,id);targetSet[id]=true end end
+    return{reserveIds=reserveIds,cosmeticIds=cosmeticIds,targetIds=target,priorityIds=priorityIds,missingFragmentSlots=missing,add=add,remove=remove,
         reservedIds=targetSet,profit=profit,currentProfit=currentProfit,gain=gain,moves=#add+#remove,pool=pool,
         reason=if missing>0 then"Waiting for "..tostring(missing).." Fragment priority slots"else"Composition optimized for items per hour"}
 end
@@ -6590,6 +6602,8 @@ function Aquarium.new(sdk: any): any
                 local ids=if action=="AddCosmeticFish"or action=="RemoveCosmeticFish"then p.CosmeticFishIndex else p.FishIndex
                 local adding=action=="AddFish"or action=="AddCosmeticFish"
                 if listed(ids,args.id)==adding then return{alreadyComplete=true}end
+                local other=if ids==p.FishIndex then p.CosmeticFishIndex else p.FishIndex
+                if adding and listed(other,args.id)then fail("ITEM_ALREADY_DISPLAYED","Remove the existing placement before changing its display type")end
                 if adding and(#p.FishIndex+#p.CosmeticFishIndex>=p.FishSlotsUnlocked)then fail("NO_FREE_SLOT","Aquarium is full")end
                 if not adding and not before.nonConsumingPlacementVerified then fail("REMOVAL_SAFETY_UNVERIFIED","Verify inventory preservation in this place version before removing aquarium items")end
                 baseline.item=Tables.copy(before.inventory[args.id]);remotePath="PersonalAquarium/"..action;params={args.id}
@@ -10350,6 +10364,7 @@ function Service.Step(self: any,scope: any,token: any): any
     local c=self.client;local a=self.api;local o=c.options.aquarium
     self.nextAt=c.workspace:GetServerTimeNow()+o.serviceInterval
     local actions,spent=0,0
+    local deferredReason: string?=nil
     local function perform(callback: ()->any): any
         assert(actions<o.maxActionsPerVisit,"AQUARIUM_ACTION_LIMIT: Continue next service")
         local v=unwrap(callback());actions+=1;spent+=v.cost or 0;return v
@@ -10400,9 +10415,9 @@ function Service.Step(self: any,scope: any,token: any): any
     end
     plan,s=self:Plan(scope,token)
     if not plan.blocked then
-        perform(function()return a:ReserveFish(plan.targetIds,scope,token) end)
+        perform(function()return a:ReserveFish(plan.reserveIds or plan.targetIds,scope,token) end)
         if#plan.remove>0 and not s.nonConsumingPlacementVerified then
-            self.status.reason="Removal safety unverified for current place version; farming continues"
+            deferredReason="Removal safety unverified for current place version; farming continues"
         else
             for _,id in plan.remove do if actions>=o.maxActionsPerVisit then break end;perform(function()return a:RemoveFish(id,scope,token) end)end
             for _,id in plan.add do
@@ -10412,8 +10427,8 @@ function Service.Step(self: any,scope: any,token: any): any
             end
         end
     end
-    if actions<o.maxActionsPerVisit and not plan.blocked then perform(function()return a:ReleaseReservations(plan.targetIds,scope,token)end)end
-    if o.cosmeticsEnabled then for _,id in o.cosmeticFishIds do
+    if actions<o.maxActionsPerVisit and not plan.blocked then perform(function()return a:ReleaseReservations(plan.reserveIds or plan.targetIds,scope,token)end)end
+    if o.cosmeticsEnabled then for _,id in plan.cosmeticIds or{}do
         s=unwrap(a:Get(scope,token))
         if actions<o.maxActionsPerVisit and s.inventory[id]and not table.find(s.profile.CosmeticFishIndex,id)and#s.profile.FishIndex+#s.profile.CosmeticFishIndex<s.profile.FishSlotsUnlocked then perform(function()return a:AddCosmeticFish(id,scope,token) end)end
     end end
@@ -10442,6 +10457,7 @@ function Service.Step(self: any,scope: any,token: any): any
     if actions<o.maxActionsPerVisit and o.visitEnabled and o.visitUserId>0 and o.visitUserId~=s.userId then perform(function()return a:Join(o.visitUserId,scope,token) end)end
     self:Leave(scope,token)
     local report=self:Report(scope,token,plan);report.actions=actions;report.spentThisVisit=spent;report.acquisition=self.acquisition
+    if deferredReason then report.reason=deferredReason end
     return report
 end
 return Service
@@ -10628,7 +10644,7 @@ function Controller.Execute(self: any,action: any,scope: any,token: any): any
             local ok,err=pcall(function()
                 local plan=self.aquarium:Plan(scope,token)
                 if plan.blocked then error(plan.reason)end
-                local protected=self.sdk.PersonalAquarium:ReserveFish(plan.targetIds,scope,token)
+                local protected=self.sdk.PersonalAquarium:ReserveFish(plan.reserveIds or plan.targetIds,scope,token)
                 assert(protected.ok,protected.error and protected.error.message)
             end)
             if not ok then self.aquarium.status.reason="Sale deferred: "..tostring(err);self.client.catches=0;return{deferred=tostring(err)}end
