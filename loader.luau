@@ -947,6 +947,57 @@ export type ChangedSignal = {
 }
 export type Options = { runtime: any?, config: Settings?, logSink: ((LogEntry) -> ())? }
 export type ReadAPI<T> = { Get: (ReadAPI<T>) -> Result<T> }
+
+export type AquariumProfit={HourlyItems: number,HourlyCoins: number,HourlyXP: number}
+export type AquariumRates={online: AquariumProfit,offline: AquariumProfit,rewardInterval: number?,offlineIntervals: number?}
+export type AquariumItem={name: string,sub: {[string]: any}?}
+export type AquariumProfile={FishIndex: {string},CosmeticFishIndex: {string},FishSlotsUnlocked: number,
+    FishFoodInventory: {Inventory: {[string]: any},Active: {[string]: any}},AccumulatedRewards: any,
+    OwnedLayouts: {[string]: boolean},EquippedLayout: string,OwnedFurniture: {[string]: number},PlacedFurniture: {[string]: {any}},LastRewardStamp: number?}
+export type AquariumSnapshot={profile: AquariumProfile,inventory: {[string]: AquariumItem},counts: {[string]: number},baits: {[string]: number},
+    selected: {{id: string,item: AquariumItem}},unresolvedIds: {string},level: number,unlocked: boolean,unlockLevel: number,
+    money: number,xp: number,now: number,inAquarium: boolean,userId: number,rods: {[string]: any},furnitureShop: any,
+    rewardInterval: number,offlineIntervals: number,placedFurniture: {[string]: any},nonConsumingPlacementVerified: boolean,fragmentPlacementVerified: boolean,
+    nextRewardAt: number,activeFood: {[string]: any},foodExpiryKnown: boolean}
+export type AquariumBudget={reserveCoins: number?,maxCost: number?}
+export type PersonalAquariumAPI={
+    Get: (PersonalAquariumAPI,Scope?,Token?)->Result<AquariumSnapshot>,
+    GetCatalogs: (PersonalAquariumAPI,Scope?,Token?)->Result<any>,
+    GetFishInfo: (PersonalAquariumAPI,{string},Scope?,Token?)->Result<{[string]: any}>,
+    GetFoodStock: (PersonalAquariumAPI,Scope?,Token?)->Result<any>,
+    Calculate: (PersonalAquariumAPI,{AquariumItem}?,any?,Scope?,Token?)->Result<AquariumRates>,
+    Evaluate: (PersonalAquariumAPI,{{AquariumItem}},any?,Scope?,Token?)->Result<{AquariumRates}>,
+    Plan: (PersonalAquariumAPI,any,{[string]: boolean}?,Scope?,Token?,any?,number?)->Result<any>,
+    ReserveFish: (PersonalAquariumAPI,{string},Scope?,Token?)->Result<any>,
+    ReleaseReservations: (PersonalAquariumAPI,{string},Scope?,Token?)->Result<any>,
+    Watch: (PersonalAquariumAPI,(any,any)->(),number?)->Result<Scope>,
+    GetLedger: (PersonalAquariumAPI,Scope?,Token?)->Result<any>,
+    Reconcile: (PersonalAquariumAPI,Scope?,Token?)->Result<any>,
+    Acknowledge: (PersonalAquariumAPI,string,Scope?,Token?)->Result<boolean>,
+    Join: (PersonalAquariumAPI,number?,Scope?,Token?)->Result<any>,
+    VisitUnavailable: (PersonalAquariumAPI,number,Scope?,Token?)->Result<any>,
+    Leave: (PersonalAquariumAPI,Scope?,Token?)->Result<any>,
+    BuyNextSlot: (PersonalAquariumAPI,Scope?,Token?,AquariumBudget?)->Result<any>,
+    AddFish: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    RemoveFish: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    AddCosmeticFish: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    RemoveCosmeticFish: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    PurchaseFood: (PersonalAquariumAPI,string,Scope?,Token?,AquariumBudget?)->Result<any>,
+    ActivateFood: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    ClaimRewards: (PersonalAquariumAPI,Scope?,Token?)->Result<any>,
+    BuyLayout: (PersonalAquariumAPI,string,Scope?,Token?,AquariumBudget?)->Result<any>,
+    EquipLayout: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    PurchaseFurniture: (PersonalAquariumAPI,string,Scope?,Token?,AquariumBudget?)->Result<any>,
+    SetEditing: (PersonalAquariumAPI,boolean,Scope?,Token?)->Result<any>,
+    PlaceFurniture: (PersonalAquariumAPI,string,{number},number,Scope?,Token?)->Result<any>,
+    MoveFurniture: (PersonalAquariumAPI,string,{number},number,Scope?,Token?)->Result<any>,
+    RotateFurniture: (PersonalAquariumAPI,string,number,Scope?,Token?)->Result<any>,
+    RecolorFurniture: (PersonalAquariumAPI,string,number,number,number,Scope?,Token?)->Result<any>,
+    RemoveFurniture: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    ResetFurnitureColor: (PersonalAquariumAPI,string,Scope?,Token?)->Result<any>,
+    Clear: (PersonalAquariumAPI)->(),
+}
+
 export type SDK = {
     Version: string,
     Start: (SDK) -> Result<boolean>, Stop: (SDK) -> Result<boolean>, Destroy: (SDK) -> (),
@@ -958,6 +1009,7 @@ export type SDK = {
     SaveConfig: (SDK, string) -> Result<any>,
     Player: ReadAPI<PlayerSnapshot>, Inventory: ReadAPI<InventorySnapshot>, Equipment: ReadAPI<EquipmentSnapshot>,
     Fishing: ReadAPI<FishingSnapshot>, World: ReadAPI<WorldSnapshot>, UI: ReadAPI<{[string]: GuiIndicator}>,
+    PersonalAquarium: PersonalAquariumAPI,
     Catalog: CatalogAPI, GameData: GameDataAPI, Features: FeatureManager, Config: ConfigAPI, Logger: LoggerAPI, Changed: ChangedSignal, Paths: any,
 }
 return {}
@@ -5886,6 +5938,810 @@ return GameData
 
 end
 
+__modules["src/runtime/RobloxCall.luau"] = function()
+--!strict
+-- Protected ordinary calls. This adapter never changes execution identity.
+local Boundary={}
+function Boundary.Call(env: any,callback: any,...: any): ...any
+    assert(type(env)=="table","Runtime environment required")
+    local result=table.pack(pcall(callback,...))
+    if not result[1]then error(tostring(result[2]),0)end
+    return table.unpack(result,2,result.n)
+end
+return Boundary
+
+end
+
+__modules["src/fisch/AquariumPlanner.luau"] = function()
+--!strict
+-- Pure composition optimizer. All reward values come from the game's evaluator.
+local Tables=__require("src/core/Table.luau")
+local Planner={}
+export type Candidate={id: string,name: string,item: any,current: boolean,fragment: boolean}
+export type Evaluator=({{any}},any)->{any}
+local function contains(list: any,value: any): boolean return table.find(list or{},value)~=nil end
+local function finite(n: any): boolean return type(n)=="number"and n==n and math.abs(n)<math.huge end
+local function currentSet(snapshot: any): any
+    local set={};for _,id in snapshot.profile.FishIndex do set[id]=true end;return set
+end
+function Planner.Candidates(snapshot: any,definitions: any,options: any,reserved: any?): any
+    local selected=currentSet(snapshot);local candidates={};local reasons={};local byName: any={}
+    for id,item in snapshot.inventory do
+        local info=definitions[item.name];local sub=item.sub or{};local fragment=info and info.Rarity=="Fragment"and contains(options.fragmentOrder,item.name)
+        local why: string?=nil
+        if not info or info.IsCrate then why="unsupported item"
+        elseif contains(options.excludedNames,item.name)then why="excluded by config"
+        elseif reserved and reserved[id]then why="reserved for another operation"
+        elseif not selected[id]and info.Rarity=="Relic"and not options.allowRelics then why="relic reserved for progression"
+        elseif sub.Favourited and not selected[id]and not(if fragment then options.allowFavouriteFragments else options.allowFavouriteFish)then why="favourite protected"
+        elseif info.NonFish and not fragment and not selected[id]and info.Rarity~="Relic"then why="non-aquarium candidate"
+        elseif sub.Stack~=nil and(not finite(sub.Stack)or sub.Stack<1)then why="invalid count"end
+        if why then reasons[id]=why
+        else
+            local c: Candidate={id=id,name=item.name,item=Tables.copy(item),current=selected[id]==true,fragment=fragment==true}
+            byName[item.name]=byName[item.name]or{};table.insert(byName[item.name],c)
+        end
+    end
+    for name,group in byName do
+        table.sort(group,function(a: Candidate,b: Candidate)
+            if a.current~=b.current then return a.current end
+            return a.id<b.id
+        end)
+        local reserve=if group[1].fragment and not snapshot.fragmentPlacementVerified then options.questReservePerFragment else 0
+        -- A placed item stays eligible: excluding it cannot safely recover a quest copy.
+        for i,c in group do
+            if i<=#group-reserve or c.current then table.insert(candidates,c)else reasons[c.id]="quest fragment reserve"end
+        end
+        byName[name]=nil
+    end
+    table.sort(candidates,function(a: Candidate,b: Candidate)return a.id<b.id end)
+    if#candidates>options.maxCandidates then
+        return{candidates={},reasons=reasons,truncated=true,total=#candidates,reason="Candidate limit exceeded; refusing an incomplete optimum"}
+    end
+    return{candidates=candidates,reasons=reasons,truncated=false,total=#candidates}
+end
+local function idsOf(node: any,groups: any): {string}
+    local ids={}
+    while node and node.group do
+        for i=1,node.take do table.insert(ids,groups[node.group][i].id)end
+        node=node.parent
+    end
+    return ids
+end
+function Planner.Plan(snapshot: any,definitions: any,options: any,evaluate: Evaluator,reserved: any?,check: (() -> ())?): any
+    if snapshot.unresolvedIds and#snapshot.unresolvedIds>0 then return{blocked=true,reason="Placed inventory IDs not fully replicated",reservedIds=currentSet(snapshot)}end
+    local pool=Planner.Candidates(snapshot,definitions,options,reserved)
+    if pool.truncated then return{blocked=true,reason=pool.reason,reservedIds={},pool=pool}end
+    local groups: any={};local names={};local candidatesById={};local selected=currentSet(snapshot)
+    for _,c in pool.candidates do
+        if not groups[c.name]then groups[c.name]={};table.insert(names,c.name)end
+        table.insert(groups[c.name],c);candidatesById[c.id]=c
+    end
+    table.sort(names)
+    for _,group in groups do table.sort(group,function(a: Candidate,b: Candidate)
+        if a.current~=b.current then return a.current end;return a.id<b.id
+    end)end
+    local capacity=math.max(0,snapshot.profile.FishSlotsUnlocked-#snapshot.profile.CosmeticFishIndex)
+    local priorityCount=math.min(capacity,options.fragmentPrioritySlots)
+    local fixedCounts: any={};local priorityIds={}
+    for pass=1,capacity do
+        local changed=false
+        for _,name in options.fragmentOrder do
+            local group=groups[name];local used=fixedCounts[name]or 0
+            if group and group[used+1]and#priorityIds<priorityCount then
+                fixedCounts[name]=used+1
+                table.insert(priorityIds,group[used+1].id);changed=true
+            end
+        end
+        if#priorityIds>=priorityCount or not changed then break end
+    end
+    local missing=priorityCount-#priorityIds
+    local usable=capacity-(if options.temporaryFill then 0 else missing)
+    local compositions={};local refs={};local vectors: any={}
+    for _,name in names do
+        vectors[name]={[0]={items=0,coins=0,xp=0,kept=0}}
+        local items={};local kept=0
+        for n=1,math.min(#groups[name],usable)do
+            local c=groups[name][n];table.insert(items,c.item);if c.current then kept+=1 end
+            table.insert(compositions,Tables.copy(items));table.insert(refs,{name=name,n=n,kept=kept})
+        end
+    end
+    local raw=evaluate(compositions,{})
+    for i,ref in refs do
+        local r=raw[i].online
+        vectors[ref.name][ref.n]={items=r.HourlyItems,coins=r.HourlyCoins,xp=r.HourlyXP,kept=ref.kept}
+    end
+    -- Frontier keeps every item total, preserving ties introduced by food/offline rounding.
+    local states: any={[0]={[0]={slots=0,items=0,moves=0,coins=0,parent=nil}}}
+    for g,name in names do
+        if check then check()end
+        local nextStates: any={}
+        for used,frontier in states do for total,previous in frontier do
+            for take=fixedCounts[name]or 0,math.min(#groups[name],usable-used)do
+                local vector=vectors[name][take]
+                if vector then
+                    local slots=used+take;local amount=total+vector.items
+                    local movement=previous.moves+take-2*vector.kept
+                    local coins=previous.coins+vector.coins
+                    nextStates[slots]=nextStates[slots]or{}
+                    local old=nextStates[slots][amount]
+                    if not old or movement<old.moves or movement==old.moves and coins>old.coins then
+                        nextStates[slots][amount]={slots=slots,items=amount,moves=movement,coins=coins,parent=previous,group=name,take=take}
+                    end
+                end
+            end
+        end end
+        states=nextStates
+        if g%25==0 and check then check()end
+    end
+    local finalNodes: {any}={};local finalCompositions={};local finalIds={}
+    for _,frontier in states do for _,node in frontier do
+        local ids=idsOf(node,groups);local set={};for _,id in ids do set[id]=true end
+        local ordered={};for _,id in priorityIds do if set[id]then table.insert(ordered,id);set[id]=nil end end
+        for _,id in snapshot.profile.FishIndex do if set[id]then table.insert(ordered,id);set[id]=nil end end
+        local rest={};for id in set do table.insert(rest,id)end;table.sort(rest);for _,id in rest do table.insert(ordered,id)end
+        local items={};for _,id in ordered do table.insert(items,candidatesById[id].item)end
+        table.insert(finalNodes,node);table.insert(finalIds,ordered);table.insert(finalCompositions,items)
+    end end
+    local profits=evaluate(finalCompositions,snapshot.activeFood)
+    local best: any=nil
+    for i,node in finalNodes do
+        local value=profits[i][options.mode];local moves=#snapshot.profile.FishIndex+node.moves
+        if not best or value.HourlyItems>best.items or value.HourlyItems==best.items and(moves<best.moves or moves==best.moves and value.HourlyCoins>best.coins)then
+            best={index=i,items=value.HourlyItems,moves=moves,coins=value.HourlyCoins}
+        end
+    end
+    local target=if best then finalIds[best.index]else{}
+    local targetSet={};for _,id in target do targetSet[id]=true end
+    local add,remove={},{}
+    for _,id in snapshot.profile.FishIndex do if not targetSet[id]then table.insert(remove,id)end end
+    for _,id in target do if not selected[id]then table.insert(add,id)end end
+    local current={};for _,id in snapshot.profile.FishIndex do if snapshot.inventory[id]then table.insert(current,snapshot.inventory[id])end end
+    local currentProfit=evaluate({current},snapshot.activeFood)[1]
+    local profit=if best then profits[best.index]else currentProfit
+    if not options.replaceExisting and#remove>0 then
+        return{blocked=true,reason="Replacing existing placements is disabled",reservedIds=targetSet,targetIds=target,profit=profit,currentProfit=currentProfit,pool=pool}
+    end
+    local gain=profit[options.mode].HourlyItems-currentProfit[options.mode].HourlyItems
+    local newPriority=false;for _,id in priorityIds do if not selected[id]then newPriority=true end end
+    if#remove>0 and gain<options.minImprovement and not newPriority then
+        add={};remove={};target=Tables.copy(snapshot.profile.FishIndex);targetSet=selected;profit=currentProfit;gain=0
+    end
+    return{targetIds=target,priorityIds=priorityIds,missingFragmentSlots=missing,add=add,remove=remove,
+        reservedIds=targetSet,profit=profit,currentProfit=currentProfit,gain=gain,moves=#add+#remove,pool=pool,
+        reason=if missing>0 then"Waiting for "..tostring(missing).." Fragment priority slots"else"Composition optimized for items per hour"}
+end
+return Planner
+
+end
+
+__modules["src/fisch/PersonalAquarium.luau"] = function()
+--!strict
+local Result=__require("src/core/Result.luau")
+local Tasks=__require("src/core/Task.luau")
+local Tables=__require("src/core/Table.luau")
+local Reader=__require("src/fisch/Reader.luau")
+local Boundary=__require("src/runtime/RobloxCall.luau")
+local Planner=__require("src/fisch/AquariumPlanner.luau")
+local Aquarium={}
+local function fail(code: string,message: string): never error(code..": "..message,0)end
+local function size(value: any): number local n=0;for _ in value or{}do n+=1 end;return n end
+local function count(item: any): number return if item then item.sub and item.sub.Stack or 1 else 0 end
+local function placedMap(profile: any): any
+    local result={}
+    for _,record in profile.PlacedFurniture[profile.EquippedLayout]or{}do
+        if type(record)=="table"and type(record.u)=="string"then result[record.u]=record end
+    end
+    return result
+end
+local function sameItem(before: any,after: any): boolean
+    if not before or not after or before.name~=after.name or count(after)<count(before)then return false end
+    local a,b=Tables.copy(before),Tables.copy(after)
+    a.sub=a.sub or{};b.sub=b.sub or{}
+    a.sub.Favourited=nil;b.sub.Favourited=nil;a.sub.Stack=nil;b.sub.Stack=nil
+    return Tables.equal(a,b)
+end
+local function finite(n: any): boolean return type(n)=="number"and n==n and math.abs(n)<math.huge end
+local function foodCount(profile: any,name: string): number
+    local n=0;for _,item in profile.FishFoodInventory.Inventory do if item.Name==name then n+=1 end end;return n
+end
+local function listed(ids: any,id: string): boolean return table.find(ids or{},id)~=nil end
+local function rewardsEmpty(value: any): boolean
+    if(value.SoftCurrency or 0)>0 or(value.Experience or 0)>0 then return false end
+    for _,item in value.RewardItems or{}do if(item.Count or 0)>0 then return false end end
+    return true
+end
+function Aquarium.new(sdk: any): any
+    local api: any={_sdk=sdk,_modules={},_pending=nil,_loaded=false,_busy=false,_journal={version=1,receipts={},spent=0,claimed={}}}
+    function api.Clear(self: any)
+        table.clear(self._modules);self._loaded=false;self._busy=false
+    end
+    function api._Check(self: any, token: any,external: any?)
+        if token.Cancelled or(external and external.Cancelled)then fail("CANCELLED","Aquarium operation cancelled")end
+    end
+    function api._Run(self: any, owner: any?,external: any?,callback: any): any
+        return Reader.guard(sdk,function()
+            if sdk._state~="running"then return Result.err("NOT_RUNNING","Start SDK before aquarium operations")end
+            if not sdk.Config:Get().allowGameModules then return Result.err("DISABLED","Set allowGameModules=true")end
+            local work=sdk._scope:Child();local token=Tasks.token()
+            work:Add(function()token:Cancel("Scope closed")end)
+            if owner then local remove=owner:Add(function()work:Destroy()end);work:Add(remove)end
+            if external and type(external.OnCancel)=="function"then work:Add((external.OnCancel :: any)(external,function(reason: string)token:Cancel(reason)end))end
+            local ok,value=pcall(function()self:_Check(token,external);return callback(work,token,external)end)
+            work:Destroy()
+            if not ok then
+                local message=tostring(value)
+                return Result.err(message:match("^([A-Z_]+):")or"AQUARIUM_FAILED",message)
+            end
+            return Result.ok(value)
+        end)
+    end
+    function api._Module(self: any, path: {string},work: any,token: any): any
+        local key=table.concat(path,"/");if self._modules[key]then return self._modules[key]end
+        local object=sdk.Paths.resolve(sdk._runtime.services.ReplicatedStorage,path)
+        if not object or not object:IsA("ModuleScript")then fail("NOT_READY","Module missing: "..key)end
+        local done,ok,value=false,false,nil
+        Tasks.spawn(sdk._runtime,work,function()
+            ok,value=pcall(Boundary.Call,sdk._runtime.env or{},sdk._runtime.Require,sdk._runtime,object);done=true
+        end)
+        local waited=Tasks.waitUntil(sdk._runtime,function()return done end,8,token)
+        if not waited.ok then fail("MODULE_TIMEOUT",key)end
+        if not ok or type(value)~="table"then fail("MODULE_FAILED",key..": "..tostring(value))end
+        self._modules[key]=value;return value
+    end
+    function api._Shared(self: any, section: string,name: string,work: any,token: any): any
+        return self:_Module({"shared","modules","SharedPersonalAquarium",section,name},work,token)
+    end
+    function api._Snapshot(self: any, work: any,token: any): any
+        self:_Check(token)
+        local dc=self:_Module({"client","legacyControllers","DataController"},work,token)
+        local data: any=dc.PlayerDataReplicator.Data
+        local inventory: any=dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory
+        local profile: any=data and data.PersonalAquarium
+        if type(profile)~="table"or type(inventory)~="table"then fail("NOT_READY","Aquarium replication unavailable")end
+        for _,key in {"FishIndex","CosmeticFishIndex","FishFoodInventory","AccumulatedRewards","OwnedLayouts","PlacedFurniture","OwnedFurniture"}do
+            if type(profile[key])~="table"then fail("AQUARIUM_SCHEMA_CHANGED",key)end
+        end
+        if not finite(profile.FishSlotsUnlocked)or profile.FishSlotsUnlocked<0 or profile.FishSlotsUnlocked%1~=0 then fail("AQUARIUM_SCHEMA_CHANGED","Invalid slot count")end
+        local controller=self:_Module({"client","legacyControllers","PersonalAquariumController"},work,token)
+        local equipment=sdk.Equipment:Get();if not equipment.ok then fail("NOT_READY","Equipment stats unavailable")end
+        local unlock=self:_Shared("SharedData","UnlockFeatureData",work,token)
+        local rewardData=self:_Shared("SharedData","RewardData",work,token)
+        self._rewardTypes={}
+        for _,record in rewardData.WeightedRewardOptions do self._rewardTypes[record.ItemName]=record.Type end
+        local now=sdk._runtime.services.Workspace:GetServerTimeNow()
+        local level=equipment.value.level or 0
+        local inAquarium=controller.LocalPlayerInAquarium and Boundary.Call(sdk._runtime.env or{},controller.LocalPlayerInAquarium.get,controller.LocalPlayerInAquarium)or false
+        local selected={};local unresolved={}
+        for _,id in profile.FishIndex do
+            if inventory[id]then table.insert(selected,{id=id,item=Tables.copy(inventory[id])})else table.insert(unresolved,id)end
+        end
+        local totals: {[string]: number}={};for _,item in inventory do totals[item.name]=(totals[item.name]or 0)+count(item)end
+        local stats=sdk.Paths.stats(sdk._runtime);local baits: {[string]: number}={}
+        local baitFolder=stats and stats:FindFirstChild("bait")
+        if baitFolder then for _,v in baitFolder:GetChildren()do if v:IsA("ValueBase")and type(v.Value)=="number"then
+            local name=v.Name:match("^bait_(.+)$");if name then baits[name:gsub("_"," ")]=v.Value end
+        end end end
+        return{profile=Tables.copy(profile),inventory=Tables.copy(inventory),counts=totals,baits=baits,
+            selected=selected,unresolvedIds=unresolved,level=level,unlocked=level>=unlock.UnlockLevel,unlockLevel=unlock.UnlockLevel,
+            money=equipment.value.currency or 0,xp=equipment.value.xp or 0,now=now,inAquarium=inAquarium,
+            userId=sdk._runtime:Player().UserId,rods=Tables.copy(data.Rods or{}),furnitureShop=Tables.copy(data.FurnitureShop or{}),
+            rewardInterval=rewardData.RewardInterval,offlineIntervals=rewardData.MaxOfflineRewardIntervals,
+            placedFurniture=Tables.copy(placedMap(profile)),fragmentPlacementVerified=sdk._runtime:PlaceVersion()==5319,nonConsumingPlacementVerified=sdk._runtime:PlaceVersion()==5319,
+            nextRewardAt=(profile.LastRewardStamp or now)+rewardData.RewardInterval,
+            activeFood=Tables.copy(profile.FishFoodInventory.Active),foodExpiryKnown=false}
+    end
+    function api.Get(self: any, owner: any?,token: any?): any return self:_Run(owner,token,function(work: any,t: any): any return self:_Snapshot(work,t)end)end
+    function api.GetCatalogs(self: any, owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any): any
+            return{slots=Tables.copy(self:_Shared("SharedData","SlotData",work,t).PerSlot),
+                food=Tables.copy(self:_Shared("SharedData","FishFoodData",work,t)),
+                layouts=Tables.copy(self:_Module({"shared","modules","library","personalAquariumLayouts"},work,t).Layouts),
+                furniture=Tables.copy(self:_Module({"shared","modules","library","personalAquariumFurniture"},work,t))}
+        end)
+    end
+    function api.Calculate(self: any, items: {any}?,food: any?,owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any): any
+            local current=self:_Snapshot(work,t);local records=items
+            if records==nil then records={};for _,v in current.selected do table.insert(records,v.item)end end
+            local functions=self:_Shared("SharedFunctions","RewardFunctions",work,t)
+            local active=food or current.activeFood
+            return{online=Boundary.Call(sdk._runtime.env or{},functions.getFullOnlineHourlyProfit,Tables.copy(records),Tables.copy(active)),
+                offline=Boundary.Call(sdk._runtime.env or{},functions.getFullOfflineHourlyProfit,Tables.copy(records),Tables.copy(active)),
+                rewardInterval=current.rewardInterval,offlineIntervals=current.offlineIntervals}
+        end)
+    end
+    function api.Evaluate(self: any, compositions: {{any}},food: any?,owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            if#compositions>20000 then fail("INVALID_ARGUMENT","At most 20000 compositions per batch")end
+            local current=self:_Snapshot(work,t);local functions=self:_Shared("SharedFunctions","RewardFunctions",work,t)
+            local active=food or current.activeFood;local values={}
+            for i,records in compositions do
+                self:_Check(t,external)
+                values[i]={online=Boundary.Call(sdk._runtime.env or{},functions.getFullOnlineHourlyProfit,Tables.copy(records),Tables.copy(active)),
+                    offline=Boundary.Call(sdk._runtime.env or{},functions.getFullOfflineHourlyProfit,Tables.copy(records),Tables.copy(active))}
+                if i%100==0 then sdk._runtime:Sleep(0)end
+            end
+            return values
+        end)
+    end
+    function api.GetFishInfo(self: any, names: {string},owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any): any
+            local library=self:_Module({"shared","modules","library","fish"},work,t);local result={}
+            for _,name in names do local record=library[name];if record then
+                result[name]={Rarity=record.Rarity,NonFish=record.NonFish,IsCrate=record.IsCrate,Price=record.Price,WeightPool=Tables.copy(record.WeightPool)}
+            end end
+            return result
+        end)
+    end
+
+    function api.Plan(self: any,options: any,reserved: any?,owner: any?,token: any?,definitions: any?,previewSlots: number?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            local current=self:_Snapshot(work,t)
+            if previewSlots~=nil then
+                local slots=self:_Shared("SharedData","SlotData",work,t).PerSlot
+                if not finite(previewSlots)or previewSlots%1~=0 or previewSlots<0 or previewSlots>#slots then fail("INVALID_ARGUMENT","Invalid preview slot count")end
+                current.profile.FishSlotsUnlocked=previewSlots
+            end
+            local library=definitions
+            if not library then
+                library=self:_Module({"shared","modules","library","fish"},work,t)
+            end
+            local functions=self:_Shared("SharedFunctions","RewardFunctions",work,t)
+            local function evaluate(compositions: {{any}},food: any): {any}
+                local values={}
+                for i,records in compositions do
+                    self:_Check(t,external)
+                    values[i]={online=Boundary.Call(sdk._runtime.env or{},functions.getFullOnlineHourlyProfit,records,food),
+                        offline=Boundary.Call(sdk._runtime.env or{},functions.getFullOfflineHourlyProfit,records,food)}
+                    if i%100==0 then sdk._runtime:Sleep(0)end
+                end
+                return values
+            end
+            return Planner.Plan(current,library,options,evaluate,reserved,function()self:_Check(t,external);sdk._runtime:Sleep(0)end)
+        end)
+    end
+    function api.ReserveFish(self: any,ids: {string},owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            self:_LoadJournal();self._journal.autoFavourites=self._journal.autoFavourites or{}
+            local marked=0
+            for _,id in ids do
+                self:_Check(t,external);local state=self:_Snapshot(work,t);local item=state.inventory[id]
+                if not item then fail("INVENTORY_CHANGED","Reserved aquarium item missing: "..id)end
+                if not(item.sub and item.sub.Favourited)then
+                    self._journal.autoFavourites[id]=false;self:_Save()
+                    local remote=self:_Remote("Backpack/Favourite","RemoteEvent")
+                    Boundary.Call(sdk._runtime.env or{},remote.FireServer,remote,id,true)
+                    local confirmed=Tasks.waitUntil(sdk._runtime,function()
+                        self:_Check(t,external);local current=self:_Snapshot(work,t).inventory[id]
+                        return current and current.sub and current.sub.Favourited==true
+                    end,6,t)
+                    if not confirmed.ok then fail("AQUARIUM_RESERVATION_PENDING",id)end
+                    marked+=1
+                end
+            end
+            return{favourited=marked}
+        end)
+    end
+
+
+    function api.ReleaseReservations(self: any,keepIds: {string},owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            self:_LoadJournal()
+            if self._pending then return{deferred=true}end
+            local s=self:_Snapshot(work,t);self._journal.restoreFavourites=self._journal.restoreFavourites or{}
+            for id,old in self._journal.autoFavourites or{}do
+                if old==false and not listed(keepIds,id)and not listed(s.profile.FishIndex,id)and not listed(s.profile.CosmeticFishIndex,id)then
+                    self._journal.restoreFavourites[id]=false
+                end
+            end
+            self:_Save();self:_RestoreFavourites(work,t,external);return{released=true}
+        end)
+    end
+
+    function api.GetFoodStock(self: any, owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any): any
+            local current=self:_Snapshot(work,t);local functions=self:_Shared("SharedFunctions","FishFoodFunctions",work,t)
+            return{stock=Tables.copy(Boundary.Call(sdk._runtime.env or{},functions.getRemainingStocks,current.profile)),
+                owned=Tables.copy(Boundary.Call(sdk._runtime.env or{},functions.getOwnedFishFoodCounts,current.profile)),active=current.activeFood}
+        end)
+    end
+    function api.Watch(self: any, callback: any,interval: number?): any
+        return sdk:Watch("PersonalAquarium",function()return self:Get()end,callback,interval)
+    end
+    function api._File(self: any): string return"fisch-aquarium-"..tostring(sdk._runtime:Player().UserId)..".json"end
+    function api._Save(self: any)
+        self._journal.pending=self._pending
+        local written=sdk._runtime:WriteConfig(self:_File(),self._journal)
+        if not written.ok then fail("AQUARIUM_JOURNAL_FAILED",written.error.message)end
+    end
+    function api._LoadJournal(self: any)
+        if self._loaded then return end
+        local env=sdk._runtime.env or{}
+        local exists=if type(env.isfile)=="function"then(env.isfile :: any)(self:_File())else nil
+        if exists~=false then
+            local read=sdk._runtime:ReadConfig(self:_File())
+            if read.ok then
+                local v=read.value
+                if type(v)~="table"or v.version~=1 or v.userId~=sdk._runtime:Player().UserId or type(v.receipts)~="table"
+                    or type(v.claimed)~="table"or not finite(v.spent)or v.spent<0 then fail("AQUARIUM_JOURNAL_INVALID","Invalid saved aquarium ledger")end
+                if v.pending~=nil and(type(v.pending)~="table"or type(v.pending.action)~="string"or type(v.pending.before)~="table"or type(v.pending.args)~="table")then
+                    fail("AQUARIUM_JOURNAL_INVALID","Invalid pending operation")
+                end
+                self._journal=v;self._pending=v.pending
+            elseif exists==true or not(read.error.message:lower():find("missing",1,true)or read.error.message:lower():find("not found",1,true))then
+                fail("AQUARIUM_JOURNAL_FAILED",read.error.message)
+            end
+        end
+        self._journal.userId=sdk._runtime:Player().UserId;self._loaded=true
+    end
+    function api.GetLedger(self: any, owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any)
+            self:_LoadJournal();self:_Snapshot(work,t)
+            local value=Tables.copy(self._journal)
+            if not value.claimedByType then
+                value.claimedByType={}
+                for name,n in value.claimed do local kind=self._rewardTypes[name]or"Fish";value.claimedByType[kind]=(value.claimedByType[kind]or 0)+n end
+            end
+            return value
+        end)
+    end
+    function api._TransformMatches(self: any,record: any,args: any,rotationOnly: boolean?): boolean
+        if not record or type(record.p)~="table"then return false end
+        local p=record.p
+        local angle=math.abs(((p[4]-args.rotation+math.pi)%(2*math.pi))-math.pi)
+        return angle<0.02 and(rotationOnly==true or math.abs(p[1]-args.x)<0.05 and math.abs(p[2]-args.y)<0.05 and math.abs(p[3]-args.z)<0.05)
+    end
+    function api._Applied(self: any, p: any,s: any): boolean
+        local a,b=p.args,p.before;local profile=s.profile
+        if p.action=="BuyNextSlot"then return profile.FishSlotsUnlocked>b.slots end
+        if p.action=="AddFish"then return listed(profile.FishIndex,a.id)and sameItem(b.item,s.inventory[a.id])end
+        if p.action=="RemoveFish"then return not listed(profile.FishIndex,a.id)and sameItem(b.item,s.inventory[a.id])end
+        if p.action=="AddCosmeticFish"then return listed(profile.CosmeticFishIndex,a.id)and sameItem(b.item,s.inventory[a.id])end
+        if p.action=="RemoveCosmeticFish"then return not listed(profile.CosmeticFishIndex,a.id)and sameItem(b.item,s.inventory[a.id])end
+        if p.action=="PurchaseFood"then return foodCount(profile,a.name)>b.foodCount end
+        if p.action=="ActivateFood"then local v=profile.FishFoodInventory.Active[a.name];return v~=nil and(v.ActivationStamp or 0)>=p.at-2 end
+        if p.action=="ClaimRewards"then
+            if not rewardsEmpty(profile.AccumulatedRewards)or s.money<b.money+(b.rewards.SoftCurrency or 0)then return false end
+            for name,reward in b.rewards.RewardItems or{}do
+                local current=if b.rewardTypes[name]=="Bait"then s.baits[name]or 0 else s.counts[name]or 0
+                if current<(b.rewardCounts[name]or 0)+(reward.Count or 0)then return false end
+            end
+            return true
+        end
+        if p.action=="BuyLayout"then return profile.OwnedLayouts[a.id]==true end
+        if p.action=="EquipLayout"then return profile.EquippedLayout==a.id end
+        if p.action=="PurchaseFurniture"then return(profile.OwnedFurniture[a.furnitureId]or 0)>b.owned end
+        if p.action=="PlaceFurniture"then
+            for uid,record in s.placedFurniture do if not b.placed[uid]and record.f==a.id and self:_TransformMatches(record,a)then return true end end;return false
+        end
+        if p.action=="RemoveFurniture"then return s.placedFurniture[a.uid]==nil end
+        if p.action=="MoveFurniture"or p.action=="RotateFurniture"then return self:_TransformMatches(s.placedFurniture[a.uid],a,p.action=="RotateFurniture")end
+        if p.action=="RecolorFurniture"then
+            local record=s.placedFurniture[a.uid];local color=record and record.c
+            return type(color)=="table"and color[1]==a.r and color[2]==a.g and color[3]==a.b
+        end
+        if p.action=="ResetFurnitureColor"then local record=s.placedFurniture[a.uid];return record~=nil and record.c==nil end
+        return false
+    end
+    function api._Finish(self: any, s: any)
+        local p: any=self._pending
+        self._journal.autoFavourites=self._journal.autoFavourites or{}
+        self._journal.restoreFavourites=self._journal.restoreFavourites or{}
+        if p.action=="AddFish"or p.action=="AddCosmeticFish"then
+            if not(p.before.item.sub and p.before.item.sub.Favourited)and s.inventory[p.args.id].sub.Favourited then
+                self._journal.autoFavourites[p.args.id]=false
+            end
+        elseif p.action=="RemoveFish"or p.action=="RemoveCosmeticFish"then
+            if self._journal.autoFavourites[p.args.id]==false then self._journal.restoreFavourites[p.args.id]=false end
+        end
+        if p.action=="ClaimRewards"then
+            if not self._journal.claimedByType then
+                self._journal.claimedByType={}
+                for name,n in self._journal.claimed do local kind=self._rewardTypes[name]or"Fish";self._journal.claimedByType[kind]=(self._journal.claimedByType[kind]or 0)+n end
+            end
+            self._journal.measuredClaimedByType=self._journal.measuredClaimedByType or{}
+            for name,reward in p.before.rewards.RewardItems or{}do
+                local kind=p.before.rewardTypes[name]or"Fish"
+                self._journal.claimedByType[kind]=(self._journal.claimedByType[kind]or 0)+(reward.Count or 0)
+                if self._journal.firstClaimAt then self._journal.measuredClaimedByType[kind]=(self._journal.measuredClaimedByType[kind]or 0)+(reward.Count or 0)end
+            end
+            for name,reward in p.before.rewards.RewardItems or{}do self._journal.claimed[name]=(self._journal.claimed[name]or 0)+(reward.Count or 0)end
+            if self._journal.firstClaimAt then
+                self._journal.measuredClaimed=self._journal.measuredClaimed or{}
+                for name,reward in p.before.rewards.RewardItems or{}do
+                    self._journal.measuredClaimed[name]=(self._journal.measuredClaimed[name]or 0)+(reward.Count or 0)
+                end
+            else self._journal.firstClaimAt=s.now end
+            self._journal.lastClaimAt=s.now
+        end
+        self._journal.spent+=(p.cost or 0)
+        table.insert(self._journal.receipts,{action=p.action,args=p.args,at=p.at,confirmedAt=s.now,cost=p.cost or 0})
+        if#self._journal.receipts>60 then table.remove(self._journal.receipts,1)end
+        self._pending=nil;self:_Save()
+    end
+    function api._RestoreFavourites(self: any,work: any,t: any,external: any?)
+        for id,wanted in self._journal.restoreFavourites or{}do
+            self:_Check(t,external)
+            local s=self:_Snapshot(work,t);local item=s.inventory[id]
+            if not listed(s.profile.FishIndex,id)and not listed(s.profile.CosmeticFishIndex,id)then
+                if item and(item.sub and item.sub.Favourited==true or false)~=wanted then
+                    local remote=self:_Remote("Backpack/Favourite","RemoteEvent")
+                    Boundary.Call(sdk._runtime.env or{},remote.FireServer,remote,id,wanted)
+                    local applied=Tasks.waitUntil(sdk._runtime,function()
+                        self:_Check(t,external);local current=self:_Snapshot(work,t).inventory[id]
+                        return not current or(current.sub and current.sub.Favourited==true or false)==wanted
+                    end,6,t)
+                    if not applied.ok then fail("AQUARIUM_FAVOURITE_RESTORE_PENDING",id)end
+                end
+                self._journal.restoreFavourites[id]=nil;self._journal.autoFavourites[id]=nil;self:_Save()
+            end
+        end
+    end
+    function api.Reconcile(self: any, owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any): any
+            self:_LoadJournal();local s=self:_Snapshot(work,t)
+            if self._pending and self:_Applied(self._pending,s)then self:_Finish(s)end
+            self:_RestoreFavourites(work,t)
+            return{clear=self._pending==nil,pending=Tables.copy(self._pending)}
+        end)
+    end
+    function api.Acknowledge(self: any, reason: string,owner: any?,token: any?): any
+        return self:_Run(owner,token,function()
+            if type(reason)~="string"or#reason<8 then fail("INVALID_ARGUMENT","Describe observed outcome")end
+            self:_LoadJournal();table.insert(self._journal.receipts,{action="acknowledge",reason=reason,pending=Tables.copy(self._pending)})
+            self._pending=nil;self:_Save();return true
+        end)
+    end
+    function api._Remote(self: any, path: string,class: string): any
+        local net=sdk.Paths.resolve(sdk._runtime.services.ReplicatedStorage,{"packages","Net"})
+        local object=net and net:FindFirstChild((if class=="RemoteFunction"then"RF/"else"RE/")..path)
+        if not object or not object:IsA(class)then fail("REMOTE_UNAVAILABLE",path)end;return object
+    end
+    function api.Join(self: any, userId: number?,owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            local id=userId or sdk._runtime:Player().UserId
+            if not finite(id)or id%1~=0 or id<=0 then fail("INVALID_ARGUMENT","Positive user ID required")end
+            local s=self:_Snapshot(work,t)
+            if s.inAquarium and sdk._runtime.services.Workspace:FindFirstChild(tostring(id))then return{userId=id,inAquarium=true,alreadyComplete=true}end
+            if not s.unlocked then fail("LOCKED","Aquarium unlock level "..tostring(s.unlockLevel))end
+            local remote=self:_Remote("PersonalAquarium/Join","RemoteEvent")
+            self:_Check(t,external);Boundary.Call(sdk._runtime.env or{},remote.FireServer,remote,id)
+            local arrived=Tasks.waitUntil(sdk._runtime,function()
+                self:_Check(t,external)
+                local model=sdk._runtime.services.Workspace:FindFirstChild(tostring(id))
+                return model and self:_Snapshot(work,t).inAquarium
+            end,15,t)
+            if not arrived.ok then fail("AQUARIUM_JOIN_NOT_CONFIRMED",tostring(id))end
+            return{userId=id,inAquarium=true}
+        end)
+    end
+    function api.VisitUnavailable(self: any, userId: number,owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            if not finite(userId)or userId<=0 or userId%1~=0 then fail("INVALID_ARGUMENT","Positive user ID required")end
+            local remote=self:_Remote("PersonalAquarium/JoinUnavailableAquarium","RemoteFunction")
+            local done,value=false,nil
+            Tasks.spawn(sdk._runtime,work,function()value=Boundary.Call(sdk._runtime.env or{},remote.InvokeServer,remote,userId);done=true end)
+            local waited=Tasks.waitUntil(sdk._runtime,function()self:_Check(t,external);return done end,15,t)
+            if not waited.ok or value~=true then fail("AQUARIUM_VISIT_NOT_CONFIRMED",tostring(userId))end
+            return{userId=userId,accepted=true}
+        end)
+    end
+    function api.Leave(self: any, owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any,external: any): any
+            local s=self:_Snapshot(work,t);if not s.inAquarium then return{alreadyOutside=true}end
+            local player=sdk._runtime:Player();local root=player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+            if not root then fail("CHARACTER_UNAVAILABLE","Respawn before leaving aquarium")end
+            local exit: any=nil;local best=math.huge
+            for _,model in sdk._runtime.services.Workspace:GetChildren()do
+                if model:IsA("Model")and model.Name:match("^%d+$")then
+                    local door=model:FindFirstChild("__exit__");local prompt=door and door:FindFirstChildWhichIsA("ProximityPrompt",true)
+                    if prompt then local distance=(root.Position-door.Position).Magnitude;if distance<best then exit=prompt;best=distance end end
+                end
+            end
+            if not exit then fail("AQUARIUM_EXIT_UNAVAILABLE","Exit Door not streamed")end
+            if best>exit.MaxActivationDistance then fail("AQUARIUM_EXIT_APPROACH_REQUIRED",tostring(exit.Parent.Position))end
+            local fire=sdk._runtime.env and sdk._runtime.env.fireproximityprompt
+            if type(fire)~="function"then fail("UNSUPPORTED","fireproximityprompt required for exit")end
+            self:_Check(t,external);Boundary.Call(sdk._runtime.env,fire,exit)
+            local left=Tasks.waitUntil(sdk._runtime,function()self:_Check(t,external);return not self:_Snapshot(work,t).inAquarium end,12,t)
+            if not left.ok then fail("AQUARIUM_EXIT_NOT_CONFIRMED","Exit interaction did not return to world")end
+            return{inAquarium=false}
+        end)
+    end
+    function api.SetEditing(self: any,enabled: boolean,owner: any?,token: any?): any
+        return self:_Run(owner,token,function(work: any,t: any): any
+            local s=self:_Snapshot(work,t);if not s.inAquarium then fail("AQUARIUM_VISIT_REQUIRED","Enter own aquarium first")end
+            if not sdk._runtime.services.Workspace:FindFirstChild(tostring(s.userId))then fail("AQUARIUM_VISIT_REQUIRED","Own aquarium required")end
+            local controller=self:_Module({"client","legacyControllers","FurnitureController"},work,t)
+            if controller.IsEditing~=enabled then
+                local action=if enabled then controller.EnterEditMode else controller.ExitEditMode
+                Boundary.Call(sdk._runtime.env or{},action)
+            end
+            if controller.IsEditing~=enabled then fail("EDIT_MODE_NOT_CONFIRMED","Furniture edit state did not change")end
+            if enabled then sdk._runtime:Sleep(0.25);self:_Check(t,token)end
+            if enabled and not self._editCleanup then
+                self._editCleanup=(owner or sdk._scope):Add(function()
+                    self._editCleanup=nil
+                    if controller.IsEditing then Boundary.Call(sdk._runtime.env or{},controller.ExitEditMode)end
+                end)
+            elseif not enabled and self._editCleanup then local remove: any=self._editCleanup;self._editCleanup=nil;remove()end
+            return{editing=enabled}
+        end)
+    end
+    function api._Execute(self: any, action: string,args: any,owner: any?,token: any?,constraints: any?): any
+        if self._busy then return Result.err("BUSY","Another aquarium operation is running")end
+        self._busy=true
+        local result=self:_Run(owner,token,function(work: any,t: any,external: any): any
+            self:_LoadJournal();self:_RestoreFavourites(work,t,external);local before=self:_Snapshot(work,t)
+            if self._pending then
+                if self:_Applied(self._pending,before)then self:_Finish(before)else fail("TRANSACTION_UNCERTAIN","Inspect previous aquarium operation")end
+            end
+            if not before.unlocked then fail("LOCKED","Aquarium feature is locked")end
+            local p=before.profile;local remotePath: string;local params: any={};local cost=0
+            local baseline: any={money=before.money,slots=p.FishSlotsUnlocked}
+            local options=constraints or{}
+            if action=="BuyNextSlot"then
+                local slots=self:_Shared("SharedData","SlotData",work,t).PerSlot
+                local nextSlot=slots[p.FishSlotsUnlocked+1];if not nextSlot then return{alreadyComplete=true}end
+                cost=nextSlot.CostInSoftCurrency;remotePath="PersonalAquarium/BuyNextSlot";params={"SoftCurrency"}
+            elseif action=="AddFish"or action=="AddCosmeticFish"or action=="RemoveFish"or action=="RemoveCosmeticFish"then
+                if type(args.id)~="string"or not before.inventory[args.id]then fail("INVALID_ARGUMENT","Inventory ID required")end
+                local ids=if action=="AddCosmeticFish"or action=="RemoveCosmeticFish"then p.CosmeticFishIndex else p.FishIndex
+                local adding=action=="AddFish"or action=="AddCosmeticFish"
+                if listed(ids,args.id)==adding then return{alreadyComplete=true}end
+                if adding and(#p.FishIndex+#p.CosmeticFishIndex>=p.FishSlotsUnlocked)then fail("NO_FREE_SLOT","Aquarium is full")end
+                if not adding and not before.nonConsumingPlacementVerified then fail("REMOVAL_SAFETY_UNVERIFIED","Verify inventory preservation in this place version before removing aquarium items")end
+                baseline.item=Tables.copy(before.inventory[args.id]);remotePath="PersonalAquarium/"..action;params={args.id}
+            elseif action=="PurchaseFood"or action=="ActivateFood"then
+                local food=self:_Shared("SharedData","FishFoodData",work,t)[args.name]
+                if not food then fail("INVALID_ARGUMENT","Unknown fish food")end
+                baseline.foodCount=foodCount(p,args.name)
+                if action=="PurchaseFood"then
+                    local functions=self:_Shared("SharedFunctions","FishFoodFunctions",work,t)
+                    local stock=Boundary.Call(sdk._runtime.env or{},functions.getRemainingStocks,p);local available=false
+                    for _,entry in stock do if entry.Name==args.name and entry.Stock>0 then available=true end end
+                    if not available then fail("FOOD_OUT_OF_STOCK",args.name)end
+                    cost=food.PurchaseCost;remotePath="PersonalAquarium/PurchaseFishFood"
+                else
+                    if p.FishFoodInventory.Active[args.name]then return{alreadyActive=true}end
+                    if baseline.foodCount<1 then fail("FOOD_NOT_OWNED",args.name)end
+                    remotePath="PersonalAquarium/ActivateFishFood"
+                end
+                params={args.name}
+            elseif action=="ClaimRewards"then
+                if rewardsEmpty(p.AccumulatedRewards)then return{empty=true}end
+                if before.now-(self._journal.lastClaimAt or 0)<15 then return{cooldown=15-(before.now-self._journal.lastClaimAt)}end
+                baseline.rewards=Tables.copy(p.AccumulatedRewards);baseline.rewardCounts={};baseline.rewardTypes={}
+                local rewardData=self:_Shared("SharedData","RewardData",work,t);local types={}
+                for _,record in rewardData.WeightedRewardOptions do types[record.ItemName]=record.Type end
+                for name in p.AccumulatedRewards.RewardItems or{}do
+                    baseline.rewardTypes[name]=types[name]or"Fish"
+                    baseline.rewardCounts[name]=if types[name]=="Bait"then before.baits[name]or 0 else before.counts[name]or 0
+                end
+                remotePath="PersonalAquarium/ClaimRewards"
+            elseif action=="BuyLayout"or action=="EquipLayout"then
+                if not before.inAquarium or not sdk._runtime.services.Workspace:FindFirstChild(tostring(before.userId))then fail("AQUARIUM_VISIT_REQUIRED","Layout changes require visiting own aquarium")end
+                local layouts=self:_Module({"shared","modules","library","personalAquariumLayouts"},work,t).Layouts
+                local layout=layouts[args.id];if not layout then fail("INVALID_ARGUMENT","Unknown layout")end
+                if action=="BuyLayout"then
+                    if p.OwnedLayouts[args.id]then return{alreadyOwned=true}end
+                    cost=layout.Cost
+                else
+                    if not p.OwnedLayouts[args.id]then fail("LAYOUT_NOT_OWNED",args.id)end
+                    if p.EquippedLayout==args.id then return{alreadyComplete=true}end
+                end
+                remotePath="PersonalAquarium/Construction/"..action;params={args.id}
+            elseif action=="PurchaseFurniture"then
+                local offer: any=before.furnitureShop.ItemStock and before.furnitureShop.ItemStock[args.stockId]
+                if type(offer)~="table"or size(offer)~=1 then fail("SHOP_STOCK_UNAVAILABLE","Use a current FurnitureShop stock ID")end
+                local name: any,entry: any=next(offer :: any)
+                if type(entry)~="table"or not finite(entry.price)or(entry.amount or 0)<=0 then fail("SHOP_STOCK_UNAVAILABLE","Sold out")end
+                args.furnitureId=name;cost=entry.price;baseline.owned=p.OwnedFurniture[name]or 0
+                remotePath="FurnitureShop/Purchase";params={args.stockId}
+            else
+                if not before.inAquarium then fail("AQUARIUM_VISIT_REQUIRED","Furniture editing requires own aquarium")end
+                local own=sdk._runtime.services.Workspace:FindFirstChild(tostring(before.userId))
+                if not own then fail("AQUARIUM_VISIT_REQUIRED","Own aquarium model missing")end
+                local editor=self:_Module({"client","legacyControllers","FurnitureController"},work,t)
+                if not editor.IsEditing then fail("EDIT_MODE_REQUIRED","Call SetEditing(true) before furniture operations")end
+                if action=="PlaceFurniture"then
+                    if type(args.id)~="string"or(p.OwnedFurniture[args.id]or 0)<1 then fail("FURNITURE_NOT_OWNED",tostring(args.id))end
+                    local used=0;for _,v in before.placedFurniture do if v.f==args.id then used+=1 end end
+                    if used>=(p.OwnedFurniture[args.id]or 0)then fail("FURNITURE_NO_SPARE",args.id)end
+                    if size(before.placedFurniture)>=50 then fail("FURNITURE_LIMIT","Native maximum is 50 placed objects")end
+                    baseline.placed={};for uid in before.placedFurniture do baseline.placed[uid]=true end
+                    remotePath="PersonalAquarium/Furniture/Place";params={args.id,args.x,args.y,args.z,args.rotation}
+                else
+                    if type(args.uid)~="string"or not before.placedFurniture[args.uid]then fail("FURNITURE_NOT_PLACED",tostring(args.uid))end
+                    baseline.placement=Tables.copy(before.placedFurniture[args.uid])
+                    if action=="RemoveFurniture"then remotePath="PersonalAquarium/Furniture/Remove";params={args.uid}
+                    elseif action=="MoveFurniture"then remotePath="PersonalAquarium/Furniture/Move";params={args.uid,args.x,args.y,args.z,args.rotation}
+                    elseif action=="RotateFurniture"then remotePath="PersonalAquarium/Furniture/Rotate";params={args.uid,args.rotation}
+                    elseif action=="RecolorFurniture"then remotePath="PersonalAquarium/Furniture/Recolor";params={args.uid,args.r,args.g,args.b}
+                    elseif action=="ResetFurnitureColor"then remotePath="PersonalAquarium/Furniture/ResetColor";params={args.uid}
+                    else fail("INVALID_ARGUMENT","Unknown aquarium action")end
+                end
+                if action=="RecolorFurniture"or action=="ResetFurnitureColor"then
+                    local definition=self:_Module({"shared","modules","library","personalAquariumFurniture"},work,t)[baseline.placement.f]
+                    if not definition or not definition.Recolorable then fail("FURNITURE_NOT_RECOLORABLE",baseline.placement.f)end
+                end
+                for _,key in {"x","y","z","rotation","r","g","b"}do if args[key]~=nil and not finite(args[key])then fail("INVALID_ARGUMENT","Finite furniture coordinates/colors required")end end
+                if(action=="PlaceFurniture"or action=="MoveFurniture")and(#params~=5)then fail("INVALID_ARGUMENT","Coordinates and radians required")end
+                if action=="RecolorFurniture"then for _,key in {"r","g","b"}do if not finite(args[key])or args[key]<0 or args[key]>255 then fail("INVALID_ARGUMENT","RGB in 0..255 required")end end end
+            end
+            if action=="PlaceFurniture"or action=="MoveFurniture"or action=="RotateFurniture"then
+                local world=sdk._runtime.services.Workspace;local model=world:FindFirstChild(tostring(before.userId))
+                local origin=model and model:FindFirstChild("__furnitureorigin__")
+                local folder=model and model:FindFirstChild("__placedfurniture__")
+                local env=sdk._runtime.env or{}
+                if not origin or not folder or not env.CFrame or not env.Vector3 then fail("FURNITURE_GEOMETRY_UNAVAILABLE","Stream own aquarium geometry first")end
+                local id=if action=="PlaceFurniture"then args.id else baseline.placement.f
+                local instance: any=nil
+                for _,child in folder:GetChildren()do if child:GetAttribute("PlacedUid")==args.uid then instance=child;break end end
+                local template: any=instance
+                if not template then
+                    local assets=self:_Module({"shared","utils","assets"},work,t)
+                    -- The native assets registry provides the furniture model; never synthesize a bounding box.
+                    if type(assets.getAsync)=="function"then
+                        local ready=false
+                        Tasks.spawn(sdk._runtime,work,function()template=Boundary.Call(env,assets.getAsync,"personalAquariumFurniture",id);ready=true end)
+                        local loaded=Tasks.waitUntil(sdk._runtime,function()self:_Check(t,external);return ready end,6,t)
+                        if not loaded.ok then fail("FURNITURE_GEOMETRY_UNAVAILABLE","Furniture asset load timed out")end
+                    end
+                end
+                if not template or not template:IsA("Model")then fail("FURNITURE_GEOMETRY_UNAVAILABLE","No verified model for "..id)end
+                local position=if action=="RotateFurniture"then baseline.placement.p else{args.x,args.y,args.z}
+                local localPosition=env.Vector3.new(position[1],position[2],position[3])
+                if localPosition.Magnitude>250 then fail("FURNITURE_OUT_OF_BOUNDS","Native 250 stud placement limit")end
+                local worldPosition=origin.CFrame:PointToWorldSpace(localPosition)
+                local shared=self:_Module({"shared","modules","SharedPersonalAquarium","SharedPlacement"},work,t)
+                local box,dimensions=Boundary.Call(env,shared.getFurnitureBox,worldPosition,template:GetExtentsSize(),origin,args.rotation)
+                if Boundary.Call(env,shared.overlapsFurniture,folder,box,dimensions,instance)or Boundary.Call(env,shared.overlapsBlockers,model,box,dimensions)then
+                    fail("FURNITURE_COLLISION","Requested transform overlaps native blockers or furniture")
+                end
+            end
+            if not finite(cost)or cost<0 then fail("PRICE_CONTRACT_CHANGED","Invalid price")end
+            if options.maxCost~=nil and cost>options.maxCost then fail("AQUARIUM_BUDGET","Price exceeds configured limit")end
+            if before.money<cost+(options.reserveCoins or 0)then fail("INSUFFICIENT_CURRENCY","Reserve protected")end
+            self:_Check(t,external)
+            self._pending={action=action,args=Tables.copy(args),before=baseline,at=before.now,cost=cost};self:_Save()
+            local remote=self:_Remote(remotePath,"RemoteEvent")
+            Boundary.Call(sdk._runtime.env or{},remote.FireServer,remote,table.unpack(params))
+            local after: any=nil
+            local confirmed=Tasks.waitUntil(sdk._runtime,function()
+                self:_Check(t,external);after=self:_Snapshot(work,t);return self:_Applied(self._pending,after)
+            end,10,t)
+            self:_Check(t,external)
+            if not confirmed.ok then fail("TRANSACTION_UNCERTAIN","Aquarium result not confirmed: "..action)end
+            local receipt={action=action,args=Tables.copy(args),cost=cost,before=baseline,after=after}
+            self:_Finish(after);self:_RestoreFavourites(work,t,external);return receipt
+        end)
+        self._busy=false;return result
+    end
+    function api.BuyNextSlot(self: any, owner: any?,token: any?,options: any?): any return self:_Execute("BuyNextSlot",{},owner,token,options)end
+    function api.AddFish(self: any, id: string,owner: any?,token: any?): any return self:_Execute("AddFish",{id=id},owner,token)end
+    function api.RemoveFish(self: any, id: string,owner: any?,token: any?): any return self:_Execute("RemoveFish",{id=id},owner,token)end
+    function api.AddCosmeticFish(self: any, id: string,owner: any?,token: any?): any return self:_Execute("AddCosmeticFish",{id=id},owner,token)end
+    function api.RemoveCosmeticFish(self: any, id: string,owner: any?,token: any?): any return self:_Execute("RemoveCosmeticFish",{id=id},owner,token)end
+    function api.PurchaseFood(self: any, name: string,owner: any?,token: any?,options: any?): any return self:_Execute("PurchaseFood",{name=name},owner,token,options)end
+    function api.ActivateFood(self: any, name: string,owner: any?,token: any?): any return self:_Execute("ActivateFood",{name=name},owner,token)end
+    function api.ClaimRewards(self: any, owner: any?,token: any?): any return self:_Execute("ClaimRewards",{},owner,token)end
+    function api.BuyLayout(self: any, id: string,owner: any?,token: any?,options: any?): any return self:_Execute("BuyLayout",{id=id},owner,token,options)end
+    function api.EquipLayout(self: any, id: string,owner: any?,token: any?): any return self:_Execute("EquipLayout",{id=id},owner,token)end
+    function api.PurchaseFurniture(self: any, stockId: string,owner: any?,token: any?,options: any?): any return self:_Execute("PurchaseFurniture",{stockId=stockId},owner,token,options)end
+    function api.PlaceFurniture(self: any, id: string,position: {number},rotation: number,owner: any?,token: any?): any return self:_Execute("PlaceFurniture",{id=id,x=position[1],y=position[2],z=position[3],rotation=rotation},owner,token)end
+    function api.MoveFurniture(self: any, uid: string,position: {number},rotation: number,owner: any?,token: any?): any return self:_Execute("MoveFurniture",{uid=uid,x=position[1],y=position[2],z=position[3],rotation=rotation},owner,token)end
+    function api.RotateFurniture(self: any, uid: string,rotation: number,owner: any?,token: any?): any return self:_Execute("RotateFurniture",{uid=uid,rotation=rotation},owner,token)end
+    function api.RecolorFurniture(self: any, uid: string,r: number,g: number,b: number,owner: any?,token: any?): any return self:_Execute("RecolorFurniture",{uid=uid,r=r,g=g,b=b},owner,token)end
+    function api.RemoveFurniture(self: any,uid: string,owner: any?,token: any?): any return self:_Execute("RemoveFurniture",{uid=uid},owner,token)end
+    function api.ResetFurnitureColor(self: any, uid: string,owner: any?,token: any?): any return self:_Execute("ResetFurnitureColor",{uid=uid},owner,token)end
+    return api
+end
+return Aquarium
+
+end
+
 __modules["src/SDK.luau"] = function()
 --!strict
 local Result = __require("src/core/Result.luau")
@@ -5907,6 +6763,7 @@ local Fishing = __require("src/fisch/Fishing.luau")
 local Catalog = __require("src/fisch/Catalog.luau")
 local Types = __require("src/Types.luau")
 local GameData = __require("src/fisch/GameData.luau")
+local PersonalAquarium = __require("src/fisch/PersonalAquarium.luau")
 local SDK = { Version = "0.1.0", Scope = Scope, Signal = Signal, Task = Tasks, Result = Result }
 SDK.__index = SDK
 
@@ -5935,6 +6792,7 @@ function SDK.new(options: Types.Options?): Types.Result<Types.SDK>
     self.Fishing = Fishing.new(self)
     self.Catalog = Catalog.new(self)
     self.GameData = GameData.new(self)
+    self.PersonalAquarium=PersonalAquarium.new(self)
     return Result.ok(self)
 end
 
@@ -5967,6 +6825,7 @@ function SDK.Stop(self: any): any
     self.Features:Stop()
     scope:Destroy()
     self.Catalog:Clear()
+    self.PersonalAquarium:Clear()
     self._transition = false
     self.Logger:Write("info", "SDK stopped")
     return Result.ok(true)
@@ -5979,6 +6838,7 @@ function SDK.Destroy(self: any)
     self.Features:Destroy()
     self.Changed:Destroy()
     self.Catalog:Clear()
+    self.PersonalAquarium:Clear()
 end
 
 function SDK.Configure(self: any, patch: any): any
@@ -6096,14 +6956,87 @@ return {
 
 end
 
+__modules["src/progression/AquariumPolicy.luau"] = function()
+--!strict
+local Policy={}
+Policy.Defaults={
+    enabled=true, -- Включить обслуживание Personal Aquarium.
+    startLevel=30, -- Начинать обслуживание с этого уровня; игровой минимум проверяется отдельно.
+    objective="itemsPerHour", -- Основная цель: количество предметов-наград в час.
+    mode="online", -- Режим оптимизации: online или offline.
+    fragmentPrioritySlots=3, -- Первые три места отдавать сюжетным фрагментам.
+    fragmentOrder={"Earth Fragment","Deep Sea Fragment","Solar Fragment","Ancient Fragment","Glacial Fragment","Infernal Fragment","Obsidian Fragment","Sulfur Fragment"}, -- Порядок фрагментов; разные виды заполняются первыми.
+    probeKnownLocations=true, -- Проверять известные точки Earth, Deep Sea и Solar; перед подбором сверять точный текст и доступность prompt.
+    acquireFragments=true, -- Собирать недостающие доступные фрагменты подтверждёнными взаимодействиями.
+    acquisitionInterval=300, -- Минимальный интервал между попытками получения фрагментов, секунд.
+    acquisitionBudgetSeconds=20, -- Бюджет поиска фрагментов, секунд; затем завершается ограниченный по времени возврат к исходной точке.
+    temporaryFill=true, -- Временно занимать недоступные Fragment-места другими подходящими предметами.
+    questReservePerFragment=1, -- Оставлять столько экземпляров для квестов, если сохранность размещения не подтверждена для текущей версии.
+    allowFavouriteFragments=true, -- Разрешать размещение избранных фрагментов без расходования и снятия исходной отметки.
+    allowFavouriteFish=false, -- Разрешать новые размещения другой избранной рыбы.
+    allowRelics=false, -- Разрешать новые размещения реликов; пригодные для зачарования экземпляры всё равно защищены.
+    excludedNames={}, -- Точные названия предметов, которые нельзя выбирать для аквариума.
+    replaceExisting=true, -- Разрешать улучшение уже размещённого состава после подтверждения сохранности предметов.
+    minImprovement=1, -- Минимальный прирост предметов/час для перестановки; приоритет Fragment обязателен независимо от прироста.
+    buySlots=true, -- Покупать дополнительные слоты только за C$.
+    slotsAfterOscar=4, -- После получения Great Rod of Oscar довести ОБЩЕЕ число открытых слотов до четырёх.
+    slotsAfterTryhard=0, -- После Tryhard Rod: 0 — все доступные слоты; другое число — общий предел.
+    maxSpendPerVisit=0, -- Лимит расходов C$ за обслуживание; 0 — без отдельного лимита, reserveCoins сохраняется всегда.
+    maintainFood=true, -- Активировать имеющийся корм, увеличивающий предметы/час.
+    buyFood=true, -- Покупать выбранный корм при отсутствии запаса и наличии бюджета.
+    foodOrder={"SplashSnacks"}, -- Разрешённый корм в порядке выбора; варианты без прироста предметов не покупаются.
+    claimRewards=true, -- Забирать накопленные предметы, C$ и XP с подтверждением фактической выдачи.
+    serviceInterval=60, -- Интервал пакетного обслуживания, секунд; после каждого улова визита нет.
+    maxCandidates=2000, -- Предел числа рассматриваемых экземпляров; превышение явно останавливает расчёт, а не обрезает выборку.
+    maxActionsPerVisit=20, -- Предел действий за одно обслуживание, чтобы возвращаться к основному фарму.
+    cosmeticsEnabled=false, -- Разрешать декоративных рыб; они используют общую вместимость и могут снижать производство.
+    cosmeticFishIds={}, -- Конкретные ID из инвентаря для декоративного размещения.
+    decorate=false, -- Разрешать автоматический выбор планировки и размещение настроенной мебели.
+    layoutId="Default", -- Планировка для оформления; покупается только при decorate=true и наличии бюджета.
+    furnitureId="Couch", -- Мебель для однократного размещения; используется имеющаяся либо текущий товар магазина.
+    furniturePosition={0,0,0}, -- Локальные координаты мебели относительно __furnitureorigin__ аквариума.
+    furnitureRotation=0, -- Поворот мебели вокруг Y в радианах.
+    visitEnabled=false, -- Разрешать отдельное посещение указанного чужого аквариума после обслуживания.
+    visitUserId=0, -- ID владельца для посещения; 0 отключает посещение.
+    dryRun=false, -- Только рассчитать план и статистику: ничего не покупать, не размещать и не собирать.
+}
+function Policy.SlotTarget(rods: any,options: any,maximum: number): number
+    if rods["Tryhard Rod"]then return if options.slotsAfterTryhard==0 then maximum else math.min(maximum,options.slotsAfterTryhard)end
+    if rods["Great Rod of Oscar"]then return math.min(maximum,options.slotsAfterOscar)end
+    return 0
+end
+function Policy.Validate(v: any): string?
+    if v.objective~="itemsPerHour"then return "aquarium.objective must be itemsPerHour"end
+    if v.mode~="online"and v.mode~="offline"then return "aquarium.mode must be online or offline"end
+    for _,key in {"startLevel","fragmentPrioritySlots","questReservePerFragment","slotsAfterOscar","slotsAfterTryhard","maxCandidates","maxActionsPerVisit","visitUserId"}do
+        if v[key]%1~=0 then return "aquarium."..key.." must be an integer"end
+    end
+    if v.startLevel<25 then return "aquarium.startLevel must be >= 25 (confirmed game unlock)"end
+    if v.serviceInterval<15 or v.acquisitionInterval<30 then return "Aquarium service intervals are too small"end
+    if v.acquisitionBudgetSeconds>60 then return "aquarium.acquisitionBudgetSeconds must be <= 60"end
+    if v.maxCandidates<1 or v.maxActionsPerVisit<1 then return "Aquarium work limits must be positive"end
+    if v.maxCandidates>10000 or v.maxActionsPerVisit>100 then return "Aquarium work limit is too large"end
+    local seen={}
+    for _,name in v.fragmentOrder do
+        if not table.find(Policy.Defaults.fragmentOrder,name)or seen[name]then return "Invalid or repeated aquarium Fragment name"end
+        seen[name]=true
+    end
+    return nil
+end
+return Policy
+
+end
+
 __modules["src/progression/Settings.luau"] = function()
 --!strict
 local Tables = __require("src/core/Table.luau")
 local Locations: any = __require("src/progression/Locations.luau")
 local locationDefaults: any={}
 for key,value in Locations do locationDefaults[key]={position=Tables.copy(value.position)}end
+local AquariumPolicy=__require("src/progression/AquariumPolicy.luau")
 local Settings = {}
 Settings.Defaults = {
+    aquarium = AquariumPolicy.Defaults,
     autoStart = false, save = true, filePrefix = "fisch-progression-fork", tickInterval = 0.5,
     actionTimeout = 20, movementTimeout = 10, retryBase = 5, retryMax = 120,
     fishingTimeout = 150, maxCastFailures = 4, sellAfterCatches = 20,
@@ -6149,6 +7082,7 @@ Settings.Defaults = {
 }
 
 local lists: {[string]: boolean} = {
+    ["aquarium.fragmentOrder"]=true,["aquarium.excludedNames"]=true,["aquarium.foodOrder"]=true,["aquarium.cosmeticFishIds"]=true,["aquarium.furniturePosition"]=true,
     ["bait.excluded"] = true, ["bait.geodeSeasons"] = true, ["economy.saleNames"] = true,
 }
 local function isList(path: string): boolean
@@ -6161,7 +7095,7 @@ local function validateTree(patch: any, defaults: any, prefix: string, seen: any
     seen[patch]=true
     if isList(prefix)then
         local count=0
-        local position=prefix:match("%.position$")~=nil
+        local position=prefix:match("%.position$")~=nil or prefix=="aquarium.furniturePosition"
         for key,value in patch do
             count+=1
             if type(key)~="number"or key%1~=0 or key<1 or key>#patch then return prefix.." must be a dense list"end
@@ -6184,9 +7118,9 @@ local function validateTree(patch: any, defaults: any, prefix: string, seen: any
                 if err then return err end
             elseif type(value)=="number"then
                 if value~=value or math.abs(value)==math.huge then return name.." must be finite"end
-                local zeroAllowed=name=="enchantAttemptLimit"or name=="reserveCoins"or name=="geodeHourlyLimit"
+                local zeroAllowed=name:match("^aquarium%.")~=nil or name=="enchantAttemptLimit"or name=="reserveCoins"or name=="geodeHourlyLimit"
                     or name=="economy.maxFishPrice"or name=="economy.favouriteFishAbove"or name=="ui.x"or name=="ui.y"or name=="fishing.prediction"or name=="fishing.braking"or name=="fishing.deadzone"
-                if value<0 and name~="ui.x"and name~="ui.y"or value==0 and not zeroAllowed then return name.." is out of range"end
+                if value<0 and name~="ui.x"and name~="ui.y"and name~="aquarium.furnitureRotation"or value==0 and not zeroAllowed then return name.." is out of range"end
             elseif type(value)=="string"and name~="enchanting.rods.Flimsy Rod.secondary"and name~="enchanting.rods.Tryhard Rod.secondary"and name~="enchanting.rods.Great Rod of Oscar.secondary"then
                 if not value:find("%S")or #value>200 then return name.." must be a non-empty string (up to 200 bytes)"end
             end
@@ -6227,6 +7161,8 @@ function Settings.validate(patch: any): string?
         if patch[key]and patch[key]%1~=0 then return key.." must be an integer"end
     end
     local values=merge(Settings.Defaults,patch,"")
+    local aquariumError=AquariumPolicy.Validate(values.aquarium)
+    if aquariumError then return aquariumError end
     local route=values.route
     if route.targetStage%1~=0 or route.targetStage<1 or route.targetStage>4 then return "route.targetStage must be 1..4"end
     if route.oscarLevel<250 or route.oscarCoins<2500000 or route.tryhardLevel<1000 then return "Route thresholds cannot bypass confirmed game requirements"end
@@ -9245,6 +10181,273 @@ return Boat
 
 end
 
+__modules["src/progression/FragmentSources.luau"] = function()
+--!strict
+-- Coordinates from Fisch Wiki, refined against live prompt roots in PlaceVersion 5319.
+return {
+    ["Earth Fragment"]={kind="pickup",position={5971.5552,271.8838,842.8018},verified=true,source="https://fischipedia.org/wiki/Earth_Fragment"},
+    ["Deep Sea Fragment"]={kind="pickup",position={5844.3638,73.9655,381.8493},verified=true,source="https://fischipedia.org/wiki/Deep_Sea_Fragment"},
+    ["Solar Fragment"]={kind="pickup",position={6073.4810,441.1927,684.9418},verified=true,eclipse=true,source="https://fischipedia.org/wiki/Solar_Fragment"},
+    ["Ancient Fragment"]={kind="fishing",zone="Ancient Isle Ocean",source="https://fischipedia.org/wiki/Ancient_Fragment"},
+    ["Glacial Fragment"]={kind="fishing",zone="Snowburrow",source="https://fischipedia.org/wiki/Glacial_Fragment"},
+    ["Infernal Fragment"]={kind="mining",zone="Scoria Mines",chance=0.05,source="https://fischipedia.org/wiki/Infernal_Fragment"},
+    ["Obsidian Fragment"]={kind="mining",zone="Scoria Mines",chance=0.08,source="https://fischipedia.org/wiki/Obsidian_Fragment"},
+    ["Sulfur Fragment"]={kind="mining",zone="Scoria Mines",chance=0.10,source="https://fischipedia.org/wiki/Sulfur_Fragment"},
+}
+
+end
+
+__modules["src/progression/FragmentAcquisition.luau"] = function()
+--!strict
+local Tasks=__require("src/core/Task.luau")
+local Sources=__require("src/progression/FragmentSources.luau")
+local Acquisition={Sources=Sources}
+local function count(snapshot: any,name: string): number
+    local n=0;for _,item in snapshot.inventory do if item.name==name then n+=item.sub and item.sub.Stack or 1 end end;return n
+end
+function Acquisition.Find(workspace: any,names: {string},includeDisabled: boolean?): any
+    for _,prompt in workspace:QueryDescendants("ProximityPrompt")do
+        if prompt.Enabled or includeDisabled then
+            for _,name in names do
+                -- Pickup models use UUID names; the native prompt holds the actual item name.
+                if prompt.ObjectText==name then return{prompt=prompt,name=name}end
+            end
+        end
+    end
+    return nil
+end
+function Acquisition.Eclipse(world: any): boolean
+    for _,key in {"event","weather","admin_event","cycle"}do
+        if type(world[key])=="string"and world[key]:lower():find("eclipse",1,true)then return true end
+    end
+    return false
+end
+function Acquisition.Collect(client: any,options: any,scope: any,token: any): any
+    local deadline=client.rt:Now()+options.acquisitionBudgetSeconds
+    local result: any={collected={},reasons={}}
+    local s=client:Observe(scope,token);local missing: {string}={}
+    for _,name in options.fragmentOrder do if count(s,name)==0 then table.insert(missing,name)end end
+    local world=client.sdk.World:Get();local eclipse=world.ok and Acquisition.Eclipse(world.value)
+    client.aquariumPickupRetry=client.aquariumPickupRetry or{}
+    local origin=client:Root().Position;local originFrame=client:Root().CFrame;local character=client.player.Character;local moved=false;local trip=scope:Child()
+    local ok,err=pcall(function()
+        for _,name in missing do
+            if token.Cancelled or client.rt:Now()>=deadline then break end
+            local source: any=(Sources :: any)[name]
+            if not source or source.kind~="pickup"then
+                result.reasons[name]=if source and source.kind=="mining"then"Requires Crag-Crab mining; automatic mining not live-validated"else"Requires targeted fishing; rare acquisition deferred to preserve main farming"
+                continue
+            end
+            local loaded=Acquisition.Find(client.workspace,{name},true)
+            if source.eclipse and not eclipse and not(loaded and loaded.prompt.Enabled)then
+                result.reasons[name]="Waiting for natural Eclipse; continuing main farming";continue
+            end
+            local retry=client.aquariumPickupRetry[name]or 0
+            if retry>client.rt:Now()then result.reasons[name]="Pickup unavailable; retry cooldown";continue end
+            -- Reserve time for the final return; never remain submerged while waiting for a cooldown.
+            if not loaded then
+                if not options.probeKnownLocations or not source.verified or client.rt:Now()+client.options.movementTimeout+3>=deadline then
+                    result.reasons[name]="Location probe deferred by service time budget";continue
+                end
+                client:Move(source.position,trip,token);moved=true
+                loaded=Acquisition.Find(client.workspace,{name},true)
+            end
+            if not loaded then
+                result.reasons[name]="Verified location did not stream a matching prompt";client.aquariumPickupRetry[name]=client.rt:Now()+options.acquisitionInterval;continue
+            end
+            -- Enabled is also distance-gated. Approach first, then reacquire and honour the real state.
+            client:ApproachPrompt(loaded.prompt,trip,token);moved=true
+            local ready=Tasks.waitUntil(client.rt,function()
+                local current=Acquisition.Find(client.workspace,{name},true)
+                if current and current.prompt.Enabled then return current end
+                return nil
+            end,math.min(1,math.max(0,deadline-client.rt:Now())),token)
+            if not ready.ok then
+                result.reasons[name]="Native pickup disabled even in range";client.aquariumPickupRetry[name]=client.rt:Now()+options.acquisitionInterval;continue
+            end
+            local before=count(client:Observe(trip,token),name)
+            client:Prompt(ready.value.prompt,trip,token)
+            local confirmed=Tasks.waitUntil(client.rt,function()return count(client:Observe(trip,token),name)>before end,math.min(4,math.max(0,deadline-client.rt:Now())),token)
+            if confirmed.ok then table.insert(result.collected,name)else result.reasons[name]="Pickup not confirmed; no repeated request"end
+            client.aquariumPickupRetry[name]=client.rt:Now()+options.acquisitionInterval
+        end
+    end)
+    if moved and not token.Cancelled then
+        local returned,message=pcall(client.Move,client,origin,trip,token)
+        if not returned then result.returnError=tostring(message)
+        elseif originFrame and client.player.Character==character then character:PivotTo(originFrame)end
+    end
+    trip:Destroy()
+    if not ok then result.error=tostring(err)end
+    for _,name in missing do if not table.find(result.collected,name)and not result.reasons[name]then result.reasons[name]="Acquisition time budget exhausted; continuing main farming"end end
+    return result
+end
+return Acquisition
+
+end
+
+__modules["src/progression/AquariumService.luau"] = function()
+--!strict
+local Tables=__require("src/core/Table.luau")
+local Policy=__require("src/progression/AquariumPolicy.luau")
+local FragmentAcquisition=__require("src/progression/FragmentAcquisition.luau")
+local Service={}
+Service.__index=Service
+local function unwrap(result: any): any assert(result.ok,result.error and(result.error.code..": "..result.error.message));return result.value end
+function Service.new(client: any): any
+    return setmetatable({client=client,api=client.sdk.PersonalAquarium,nextAt=0,nextAcquireAt=0,status={reason="Not serviced"},reservedIds={}},Service)
+end
+function Service.Due(self: any,s: any): boolean
+    local o=self.client.options.aquarium
+    return self.client.sdk._state=="running"and o.enabled==true and s.ready==true and s.alive==true and s.level>=o.startLevel and s.now>=self.nextAt
+end
+function Service.Plan(self: any,scope: any,token: any): any
+    local c=self.client;local a=self.api;local o=c.options.aquarium
+    local s=unwrap(a:Get(scope,token));local names={};local seen={};local reserved={}
+    for id,item in s.inventory do
+        if not seen[item.name]then seen[item.name]=true;table.insert(names,item.name)end
+        if item.name:find("Relic",1,true)and not(item.sub and item.sub.Favourited)then reserved[id]=true end
+    end
+    local info=unwrap(a:GetFishInfo(names,scope,token))
+    local plan=unwrap(a:Plan(o,reserved,scope,token,info))
+    self.reservedIds=plan.reservedIds or{}
+    return plan,s
+end
+function Service.Report(self: any,scope: any,token: any,plan: any?): any
+    local a=self.api;local s=unwrap(a:Get(scope,token));local rates=unwrap(a:Calculate(nil,nil,scope,token));local ledger=unwrap(a:GetLedger(scope,token))
+    local composition={};for _,id in s.profile.FishIndex do table.insert(composition,{id=id,name=s.inventory[id]and s.inventory[id].name or"unresolved"})end
+    local exclusions: {[string]: number}={}
+    for _,reason in plan and plan.pool and plan.pool.reasons or{}do exclusions[reason]=(exclusions[reason]or 0)+1 end
+    local nextSlot=nil
+    local catalogs=unwrap(a:GetCatalogs(scope,token));local offer=catalogs.slots[s.profile.FishSlotsUnlocked+1]
+    if offer and plan and not plan.blocked then
+        local preview=a:Plan(self.client.options.aquarium,nil,scope,token,nil,s.profile.FishSlotsUnlocked+1)
+        if preview.ok and not preview.value.blocked then
+            nextSlot={cost=offer.CostInSoftCurrency,gain=preview.value.profit[self.client.options.aquarium.mode].HourlyItems-rates[self.client.options.aquarium.mode].HourlyItems,
+                candidates=preview.value.add}
+        end
+    end
+    local measured=0;for _,n in ledger.measuredClaimed or{}do measured+=n end
+    local seconds=if ledger.firstClaimAt and ledger.lastClaimAt then math.max(0,ledger.lastClaimAt-ledger.firstClaimAt)else 0
+    self.status={composition=composition,slots=s.profile.FishSlotsUnlocked,filled=#s.profile.FishIndex,cosmetics=#s.profile.CosmeticFishIndex,
+        expectedOnline=rates.online.HourlyItems,expectedOffline=rates.offline.HourlyItems,food=s.activeFood,foodExpiryKnown=s.foodExpiryKnown,
+        accumulated=Tables.copy(s.profile.AccumulatedRewards),claimed=ledger.claimed,claimedByType=ledger.claimedByType or{},measuredClaimedByType=ledger.measuredClaimedByType or{},measuredClaimed=ledger.measuredClaimed or{},
+        measuredItems=measured,measurementComplete=seconds>=s.rewardInterval,measuredSeconds=seconds,measuredItemsPerHour=if seconds>0 then measured*3600/seconds else nil,spent=ledger.spent,
+        exclusions=exclusions,fragmentPlacementVerified=s.fragmentPlacementVerified,nextSlot=nextSlot,pending=ledger.pending,plan=plan and{targetIds=plan.targetIds,gain=plan.gain,moves=plan.moves,missingFragmentSlots=plan.missingFragmentSlots,reason=plan.reason},
+        reason=plan and plan.reason or"Observed"}
+    return self.status
+end
+function Service.Leave(self: any,scope: any,token: any)
+    local c=self.client;local s=unwrap(self.api:Get(scope,token));if not s.inAquarium then return end
+    local root=c:Root();local door,best=nil,math.huge
+    for _,model in c.workspace:GetChildren()do
+        local exit=if model:IsA("Model")and model.Name:match("^%d+$")then model:FindFirstChild("__exit__")else nil
+        if exit and(exit.Position-root.Position).Magnitude<best then door=exit;best=(exit.Position-root.Position).Magnitude end
+    end
+    assert(door,"AQUARIUM_EXIT_UNAVAILABLE");c:Move(door.Position+c.env.Vector3.new(0,0,2),scope,token);unwrap(self.api:Leave(scope,token))
+end
+function Service.Step(self: any,scope: any,token: any): any
+    local c=self.client;local a=self.api;local o=c.options.aquarium
+    self.nextAt=c.workspace:GetServerTimeNow()+o.serviceInterval
+    local actions,spent=0,0
+    local function perform(callback: ()->any): any
+        assert(actions<o.maxActionsPerVisit,"AQUARIUM_ACTION_LIMIT: Continue next service")
+        local v=unwrap(callback());actions+=1;spent+=v.cost or 0;return v
+    end
+    local function budget(): any return{reserveCoins=c.options.reserveCoins,maxCost=if o.maxSpendPerVisit>0 then math.max(0,o.maxSpendPerVisit-spent)else nil}end
+    local plan,s=self:Plan(scope,token)
+    if o.dryRun then return self:Report(scope,token,plan)end
+    local reconciled=unwrap(a:Reconcile(scope,token))
+    if not reconciled.clear then self:Report(scope,token,plan);self.status.reason="Unconfirmed aquarium operation; farming continues";return self.status end
+    local catalog=unwrap(a:GetCatalogs(scope,token));local maximum=#catalog.slots
+    local target=Policy.SlotTarget(s.rods,o,maximum)
+    while o.buySlots and s.profile.FishSlotsUnlocked<target and actions<o.maxActionsPerVisit do
+        local price=catalog.slots[s.profile.FishSlotsUnlocked+1].CostInSoftCurrency
+        if s.money<price+c.options.reserveCoins or(o.maxSpendPerVisit>0 and spent+price>o.maxSpendPerVisit)then break end
+        perform(function()return a:BuyNextSlot(scope,token,budget()) end);s=unwrap(a:Get(scope,token))
+    end
+    if o.claimRewards and actions<o.maxActionsPerVisit then perform(function()return a:ClaimRewards(scope,token) end);s=unwrap(a:Get(scope,token))end
+    if o.maintainFood then
+        plan,s=self:Plan(scope,token)
+        local projectedItems={}
+        for _,id in plan.targetIds or s.profile.FishIndex do if s.inventory[id]then table.insert(projectedItems,s.inventory[id])end end
+        local choices={}
+        local current=unwrap(a:Calculate(projectedItems,nil,scope,token))
+        for _,name in o.foodOrder do if catalog.food[name]and not s.activeFood[name]then
+            local active=Tables.copy(s.activeFood);active[name]={}
+            local rate=unwrap(a:Calculate(projectedItems,active,scope,token))
+            if rate[o.mode].HourlyItems>current[o.mode].HourlyItems then table.insert(choices,{name=name,gain=rate[o.mode].HourlyItems-current[o.mode].HourlyItems,cost=catalog.food[name].PurchaseCost})end
+        end end
+        table.sort(choices,function(x: any,y: any)return x.gain>y.gain or x.gain==y.gain and x.cost<y.cost end)
+        for _,choice in choices do if actions<o.maxActionsPerVisit then
+            local stock=unwrap(a:GetFoodStock(scope,token));local owned=stock.owned[choice.name]or 0
+            if owned<1 and o.buyFood and s.money>=choice.cost+c.options.reserveCoins and(o.maxSpendPerVisit==0 or spent+choice.cost<=o.maxSpendPerVisit)then
+                local available=false;for _,v in stock.stock do if v.Name==choice.name and v.Stock>0 then available=true end end
+                if available then perform(function()return a:PurchaseFood(choice.name,scope,token,budget()) end);owned=1 end
+            end
+            if owned>0 and actions<o.maxActionsPerVisit then perform(function()return a:ActivateFood(choice.name,scope,token) end)end
+            s=unwrap(a:Get(scope,token))
+        end end
+    end
+    if actions>=o.maxActionsPerVisit then
+        local report=self:Report(scope,token,plan);report.actions=actions;report.spentThisVisit=spent;report.reason="Action limit reached; continue next service"
+        return report
+    end
+    if o.acquireFragments and c.workspace:GetServerTimeNow()>=self.nextAcquireAt and(plan.missingFragmentSlots or 0)>0 then
+        self.nextAcquireAt=c.workspace:GetServerTimeNow()+o.acquisitionInterval
+        self:Leave(scope,token)
+        self.acquisition=FragmentAcquisition.Collect(c,o,scope,token)
+    end
+    plan,s=self:Plan(scope,token)
+    if not plan.blocked then
+        perform(function()return a:ReserveFish(plan.targetIds,scope,token) end)
+        if#plan.remove>0 and not s.nonConsumingPlacementVerified then
+            self.status.reason="Removal safety unverified for current place version; farming continues"
+        else
+            for _,id in plan.remove do if actions>=o.maxActionsPerVisit then break end;perform(function()return a:RemoveFish(id,scope,token) end)end
+            for _,id in plan.add do
+                if actions>=o.maxActionsPerVisit then break end
+                local currentState=unwrap(a:Get(scope,token))
+                if#currentState.profile.FishIndex+#currentState.profile.CosmeticFishIndex<currentState.profile.FishSlotsUnlocked then perform(function()return a:AddFish(id,scope,token) end)end
+            end
+        end
+    end
+    if actions<o.maxActionsPerVisit and not plan.blocked then perform(function()return a:ReleaseReservations(plan.targetIds,scope,token)end)end
+    if o.cosmeticsEnabled then for _,id in o.cosmeticFishIds do
+        s=unwrap(a:Get(scope,token))
+        if actions<o.maxActionsPerVisit and s.inventory[id]and not table.find(s.profile.CosmeticFishIndex,id)and#s.profile.FishIndex+#s.profile.CosmeticFishIndex<s.profile.FishSlotsUnlocked then perform(function()return a:AddCosmeticFish(id,scope,token) end)end
+    end end
+    if o.decorate and actions+6<=o.maxActionsPerVisit then
+        s=unwrap(a:Get(scope,token));local layout=catalog.layouts[o.layoutId]
+        if not s.inAquarium then perform(function()return a:Join(nil,scope,token)end);s=unwrap(a:Get(scope,token))end
+        if layout and not s.profile.OwnedLayouts[o.layoutId]and s.money>=layout.Cost+c.options.reserveCoins and(o.maxSpendPerVisit==0 or spent+layout.Cost<=o.maxSpendPerVisit)then perform(function()return a:BuyLayout(o.layoutId,scope,token,budget()) end)end
+        s=unwrap(a:Get(scope,token))
+        if s.profile.OwnedLayouts[o.layoutId]then
+            if not s.inAquarium then perform(function()return a:Join(nil,scope,token) end)end
+            perform(function()return a:EquipLayout(o.layoutId,scope,token) end);s=unwrap(a:Get(scope,token))
+            local exists=false;for _,v in s.placedFurniture do if v.f==o.furnitureId then exists=true end end
+            if not exists then
+                if(s.profile.OwnedFurniture[o.furnitureId]or 0)<1 then
+                    for id,offer in s.furnitureShop.ItemStock or{}do local entry=offer[o.furnitureId]
+                        if entry and entry.amount>0 and s.money>=entry.price+c.options.reserveCoins and(o.maxSpendPerVisit==0 or spent+entry.price<=o.maxSpendPerVisit)then perform(function()return a:PurchaseFurniture(id,scope,token,budget()) end);break end
+                    end
+                end
+                s=unwrap(a:Get(scope,token))
+                if(s.profile.OwnedFurniture[o.furnitureId]or 0)>0 then
+                    perform(function()return a:SetEditing(true,scope,token) end);perform(function()return a:PlaceFurniture(o.furnitureId,o.furniturePosition,o.furnitureRotation,scope,token) end);perform(function()return a:SetEditing(false,scope,token) end)
+                end
+            end
+        end
+    end
+    if actions<o.maxActionsPerVisit and o.visitEnabled and o.visitUserId>0 and o.visitUserId~=s.userId then perform(function()return a:Join(o.visitUserId,scope,token) end)end
+    self:Leave(scope,token)
+    local report=self:Report(scope,token,plan);report.actions=actions;report.spentThisVisit=spent;report.acquisition=self.acquisition
+    return report
+end
+return Service
+
+end
+
 __modules["src/progression/Controller.luau"] = function()
 --!strict
 local SDK=__require("src/SDK.luau")
@@ -9267,6 +10470,7 @@ local Transactions=__require("src/progression/Transactions.luau")
 local Enchanting=__require("src/progression/Enchanting.luau")
 local Idle=__require("src/progression/Idle.luau")
 local Boat=__require("src/progression/Boat.luau")
+local AquariumService=__require("src/progression/AquariumService.luau")
 local Controller={Version="0.1.0"}
 Controller.__index=Controller
 
@@ -9303,6 +10507,7 @@ function Controller.new(options: any?,injected: any?): any
     assert(configured.ok,configured.error and configured.error.message)
     self.transactions=Transactions.new(self.client,self.store)
     self.client.transactions=self.transactions
+    self.aquarium=AquariumService.new(self.client)
     self.status.persistence=if loaded then "loaded; rechecking game data"else tostring(err or "new save")
     if self.store.data.pending then
         self.retryBoostAt=self.client.workspace:GetServerTimeNow()+settings.actionTimeout
@@ -9356,6 +10561,7 @@ end
 function Controller.GetStatus(self: any): any
     local result=Tables.copy(self.status)
     result.state=self.state
+    result.aquarium=self.aquarium and Tables.copy(self.aquarium.status)
     local policy=self.settings.enchanting.rods[result.rod or ""]
     result.targetEnchants=policy and table.concat(policy.primary," / ")or nil
     result.saveAvailable=self.store.available
@@ -9386,6 +10592,9 @@ end
 
 function Controller.Plan(self: any,s: any): any
     local action=Route.next(s,self.settings)
+    if self.aquarium and self.aquarium:Due(s)and(action.id=="farm"or action.id=="wait")then
+        return{stage=action.stage,id="aquarium",reason="Maintain aquarium for reward items per hour",params={}}
+    end
     if self.settings.economy.sell and action.id=="farm"and self.client.catches>=self.settings.sellAfterCatches then
         return{stage=action.stage,id="sell",reason="Sell permitted catches, then return to fishing",params={}}
     end
@@ -9407,7 +10616,24 @@ function Controller.Execute(self: any,action: any,scope: any,token: any): any
     elseif id=="enchant"then return self.quests:Enchant(scope,token,action.params and action.params.rod)
     elseif id=="seasonalBait"then return self.economy:Seasonal(action.params.bait,scope,token)
     elseif id=="truffle"then return self.economy:Truffle(scope,token)
-    elseif id=="sell"then return self.economy:Sell(scope,token)
+    elseif id=="aquarium"then
+        local ok,result=pcall(self.aquarium.Step,self.aquarium,scope,token)
+        if not ok then
+            if not token.Cancelled then pcall(self.aquarium.Leave,self.aquarium,scope,token)end
+            self.aquarium.status.reason=tostring(result);return{deferred=tostring(result)}
+        end
+        return result
+    elseif id=="sell"then
+        if self.settings.aquarium.enabled and not self.settings.aquarium.dryRun and(self.status.level or 0)>=self.settings.aquarium.startLevel then
+            local ok,err=pcall(function()
+                local plan=self.aquarium:Plan(scope,token)
+                if plan.blocked then error(plan.reason)end
+                local protected=self.sdk.PersonalAquarium:ReserveFish(plan.targetIds,scope,token)
+                assert(protected.ok,protected.error and protected.error.message)
+            end)
+            if not ok then self.aquarium.status.reason="Sale deferred: "..tostring(err);self.client.catches=0;return{deferred=tostring(err)}end
+        end
+        return self.economy:Sell(scope,token)
     elseif id=="farm"then
         if not action.params.bait then
             if action.params.allowBaitAcquisition==false then
@@ -9564,7 +10790,7 @@ function Panel.mount(app: any)
     screen.ResetOnSpawn=false
     screen.DisplayOrder=100
     local frame=c.rt:NewInstance("Frame")
-    frame.Size=env.UDim2.fromOffset(450,420)
+    frame.Size=env.UDim2.fromOffset(520,490)
     frame.Position=env.UDim2.fromOffset(20,100)
     frame.BackgroundColor3=env.Color3.fromRGB(22,28,38)
     frame.Parent=screen
@@ -9577,16 +10803,26 @@ function Panel.mount(app: any)
     title.TextXAlignment=env.Enum.TextXAlignment.Left
     title.Text="Fisch | Early → Late"
     title.Parent=frame
+    local scroll=c.rt:NewInstance("ScrollingFrame")
+    scroll.Position=env.UDim2.fromOffset(12,44)
+    scroll.Size=env.UDim2.new(1,-24,1,-102)
+    scroll.BackgroundTransparency=1
+    scroll.BorderSizePixel=0
+    scroll.ScrollBarThickness=5
+    scroll.AutomaticCanvasSize=env.Enum.AutomaticSize.Y
+    scroll.CanvasSize=env.UDim2.fromOffset(0,0)
+    scroll.Parent=frame
     local body=c.rt:NewInstance("TextLabel")
-    body.Position=env.UDim2.fromOffset(12,44)
-    body.Size=env.UDim2.new(1,-24,1,-102)
+    body.Position=env.UDim2.fromOffset(0,0)
+    body.Size=env.UDim2.new(1,-10,0,0)
+    body.AutomaticSize=env.Enum.AutomaticSize.Y
     body.BackgroundTransparency=1
     body.TextColor3=env.Color3.fromRGB(210,225,240)
     body.TextSize=15
     body.TextWrapped=true
     body.TextXAlignment=env.Enum.TextXAlignment.Left
     body.TextYAlignment=env.Enum.TextYAlignment.Top
-    body.Parent=frame
+    body.Parent=scroll
     local buttons: {any}={
         {"Start",function()app:Start()end},
         {"Pause",function()app:Pause()end},
@@ -9597,7 +10833,7 @@ function Panel.mount(app: any)
     for index,entry in buttons do
         local button=c.rt:NewInstance("TextButton")
         button.Size=env.UDim2.fromOffset(if index==5 then 34 else 90,32)
-        button.Position=env.UDim2.fromOffset(12+(index-1)*96,if index==5 then 4 else 375)
+        button.Position=env.UDim2.fromOffset(12+(index-1)*96,if index==5 then 4 else 445)
         if index==5 then button.Position=env.UDim2.new(1,-42,0,4)end
         button.Text=entry[1]
         button.Parent=frame
@@ -9640,6 +10876,21 @@ function Panel.mount(app: any)
             questLine,
             "",tostring(s.reason),"Save: "..(if s.saveAvailable then "available"else "unavailable"),
         }
+        local a=s.aquarium
+        if a and a.expectedOnline then
+            table.insert(lines,"Aquarium: "..tostring(a.filled).."/"..tostring(a.slots).." | expected items/h: "..tostring(a.expectedOnline).." online / "..tostring(a.expectedOffline).." offline")
+            table.insert(lines,"Получено за замер: "..tostring(a.measuredItems or 0).." предметов / "..tostring(math.floor(a.measuredSeconds or 0)).."с; пересчёт "..(if a.measuredItemsPerHour then string.format("%.1f",a.measuredItemsPerHour)else "—").."/ч"..(if a.measurementComplete then ""else " (менее полного цикла)"))
+            local names={};for _,item in a.composition or{}do table.insert(names,item.name)end
+            local foods={};for name in a.food or{}do table.insert(foods,name)end;table.sort(foods)
+            local received={};for kind,n in a.claimedByType or{}do table.insert(received,kind.."="..tostring(n))end;table.sort(received)
+            local pendingItems=0;for _,item in a.accumulated and a.accumulated.RewardItems or{}do pendingItems+=item.Count or 0 end
+            table.insert(lines,"Состав: "..table.concat(names,", "))
+            table.insert(lines,"Корм: "..(if#foods>0 then table.concat(foods,", ")else "нет").."; остаток срока сервер не сообщает")
+            table.insert(lines,"Накоплено: "..tostring(pendingItems).." предметов | C$: "..tostring(a.accumulated and a.accumulated.SoftCurrency or 0).." | XP: "..tostring(a.accumulated and a.accumulated.Experience or 0))
+            table.insert(lines,"Выдано: "..table.concat(received,", ").." | Расходы: "..tostring(a.spent or 0).." C$")
+            if a.nextSlot then table.insert(lines,"Следующий слот: "..tostring(a.nextSlot.cost).." C$; прогноз прироста +"..tostring(a.nextSlot.gain).." предметов/ч")end
+            table.insert(lines,"Aquarium: "..tostring(a.reason))
+        end
         body.Text=table.concat(lines,"\n")
     end
     scope:Connect(app.Changed,update)
