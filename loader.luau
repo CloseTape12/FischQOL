@@ -8190,11 +8190,12 @@ function Economy.Seasonal(self: any,bait: string,scope: any,token: any): any
     local s=c:Observe(scope,token)
     if(s.baits[bait]or 0)>0 then return{available=true}end
     local owned=ownedGeode(s.inventory)
-    if not owned and not c.options.economy.buyGeodes then return{waiting=c.options.baitRetryDelay,reason="Geode purchases disabled"}end
-    if not owned and s.money<300+c.options.reserveCoins then return{waiting=c.options.baitRetryDelay,reason="Insufficient money for Coral Geode"}end
+    if not owned and not c.options.economy.buyGeodes then return{deferred=true,reason="Geode purchases disabled; continue farming"}end
+    if not owned and s.money<300+c.options.reserveCoins then return{deferred=true,reason="Insufficient money for Coral Geode; continue farming"}end
     local amount=math.min(c.options.economy.geodePurchaseAmount,math.floor((s.money-c.options.reserveCoins)/300))
-    self.purchases:OpenGeode(scope,token,math.max(1,amount))
-    return{waiting=c.options.baitRetryDelay,reason="Opened one Coral Geode; reevaluate seasonal bait"}
+    local result=self.purchases:OpenGeode(scope,token,math.max(1,amount))
+    -- The controller delays only the next seasonal attempt; fishing continues meanwhile.
+    return{opened=result.opened,reason="Opened Coral Geode; continue farming during seasonal bait cooldown"}
 end
 function Economy.Truffle(self: any,scope: any,token: any): any
     local c=self.client
@@ -9373,7 +9374,7 @@ function Controller.Start(self: any): boolean
                 self.store:Save({action=action.id,at=s.now})
                 local result=self:Execute(action,actionScope,token)or{}
                 self.retry[action.id]=nil
-                if action.id=="seasonalBait"then self.retryBaitAt=s.now+self.settings.baitRetryDelay end
+                if action.id=="seasonalBait"then self.retryBaitAt=self.client.workspace:GetServerTimeNow()+self.settings.baitRetryDelay end
                 if action.id=="xpBoost"then self.retryBoostAt=s.now+30 end
                 self.status.result=Tables.copy(result)
                 if result.waiting then self.status.reason=result.reason;self.status.retryAt=s.now+result.waiting end
