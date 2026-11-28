@@ -6119,9 +6119,10 @@ Settings.Defaults = {
         earlySpot = "everturn", middleSpot = "everturn", finalSpot = "freshwater",
     },
     enchanting = {
-        buyRelics = true, collectCosmic = true, farmWithoutRelics = true, retryInterval = 30,
+        buyRelics = true, collectCosmic = true, farmWithoutRelics = true, retryInterval = 30, enchantOscar = true,
         rods = {
             ["Flimsy Rod"] = { primary = {"Hasty"}, secondary = "Tryhard", relics = {"Enchant Relic", "Cosmic Relic"} },
+            ["Great Rod of Oscar"] = { primary = {"Clever"}, secondary = "", relics = {"Enchant Relic"} },
             ["Tryhard Rod"] = { primary = {"Controlled", "Herculean"}, secondary = "", relics = {"Exalted Relic", "Enchant Relic"} },
         },
     },
@@ -6132,7 +6133,7 @@ Settings.Defaults = {
     },
     economy = {
         buyLucky = true, buyOscar = true, buyXP = true, buyGeodes = true, sell = true,
-        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 0, geodePurchaseAmount = 1000, geodeOpenAll = true, geodeOpenAmount = 1,
+        sellAllFish = true, respectSaleFilters = false, maxFishPrice = 0, favouriteFishAbove = 100000, geodePurchaseAmount = 1000, geodeOpenAll = true, geodeOpenAmount = 1,
         saleNames = {"Canopy Dartfish","Frostpetal Minnow","Pollen Guppy","Rotwood Perch","Amberleaf Carp","Bloomfin Trout","Harvest Sunfish","Hoarfrost Pike","Sapflow Eel","Sunleaf Sunfish","Icebloom Koi","Petaldrift Koi","Duskbriar Gar","Glacial Bark Gar","Thicket Leviabass","Verdant Spiritfish","Floraseer Sturgeon","Glaciaseer Sturgeon","Solarseer Sturgeon","Umbraleaf Sturgeon","Captain's Goldfish","Pirate Captain's Goldfish"},
     },
     packets = { purchases = true, sales = true, geodeOpening = true, dialogue = true, enchanting = true, requestInterval = 0.1 },
@@ -6184,9 +6185,9 @@ local function validateTree(patch: any, defaults: any, prefix: string, seen: any
             elseif type(value)=="number"then
                 if value~=value or math.abs(value)==math.huge then return name.." must be finite"end
                 local zeroAllowed=name=="enchantAttemptLimit"or name=="reserveCoins"or name=="geodeHourlyLimit"
-                    or name=="economy.maxFishPrice"or name=="ui.x"or name=="ui.y"or name=="fishing.prediction"or name=="fishing.braking"or name=="fishing.deadzone"
+                    or name=="economy.maxFishPrice"or name=="economy.favouriteFishAbove"or name=="ui.x"or name=="ui.y"or name=="fishing.prediction"or name=="fishing.braking"or name=="fishing.deadzone"
                 if value<0 and name~="ui.x"and name~="ui.y"or value==0 and not zeroAllowed then return name.." is out of range"end
-            elseif type(value)=="string"and name~="enchanting.rods.Flimsy Rod.secondary"and name~="enchanting.rods.Tryhard Rod.secondary"then
+            elseif type(value)=="string"and name~="enchanting.rods.Flimsy Rod.secondary"and name~="enchanting.rods.Tryhard Rod.secondary"and name~="enchanting.rods.Great Rod of Oscar.secondary"then
                 if not value:find("%S")or #value>200 then return name.." must be a non-empty string (up to 200 bytes)"end
             end
         end
@@ -6406,12 +6407,23 @@ function Route.next(s: any, options: any): any
         if not options.economy.buyOscar then return action(3,"wait","Oscar purchase disabled")end
         return action(3, "oscar", "Complete Dead Mans Tale, equip Amulet and buy Great Rod of Oscar")
     end
+    local oscarWait: string?=nil
+    local oscarPolicy=Policy.Get(options,"Great Rod of Oscar")
+    if options.allowEnchanting and options.enchanting.enchantOscar and(route.targetStage==3 or not s.rods["Tryhard Rod"])
+        and not Policy.Done(s.rods["Great Rod of Oscar"],oscarPolicy)then
+        local ready,reason=Policy.CanProceed(s,options,"Great Rod of Oscar")
+        if s.cycle and s.cycle~="Night"then ready=false;reason="Waiting for Night to enchant Great Rod of Oscar"end
+        if ready or options.enchanting.farmWithoutRelics==false then
+            return action(3,"enchant","Obtain configured enchantments for Great Rod of Oscar",{rod="Great Rod of Oscar"})
+        end
+        oscarWait=reason
+    end
     if route.targetStage==3 or s.level < route.tryhardLevel then
         local desired = options.bait.preferred[s.season]
         if options.bait.seasonalGeodes and options.economy.buyGeodes and table.find(options.bait.geodeSeasons,s.season)and (s.baits[desired] or 0) == 0 and s.now >= (s.retryBaitAt or 0) then
             return action(3, "seasonalBait", "Try to obtain seasonal bait", { bait = desired })
         end
-        return action(3, "farm", "Middle farming; target level "..tostring(route.tryhardLevel), { rod = "Great Rod of Oscar", spot = route.middleSpot, bait = Route.bait(s.season, s.baits,options) })
+        return action(3, "farm", (if oscarWait then "Farming while waiting to enchant Oscar: "..oscarWait else "Middle farming; target level "..tostring(route.tryhardLevel)), { rod = "Great Rod of Oscar", spot = route.middleSpot, bait = Route.bait(s.season, s.baits,options) })
     end
     if not s.rods["Tryhard Rod"] then return action(4, "tryhard", "Complete RoRed's three quests") end
     local enchantWait: string?=nil
@@ -6888,34 +6900,37 @@ function Client.Observe(self: any, scope: any, token: any): any
     end
     local enchantDefinitions: any=nil
     local cosmicPickupAvailable=false
-    local rod=data.Rods["Tryhard Rod"]
-    local policy=Policy.Get(self.options,"Tryhard Rod")
-    if self.options.allowEnchanting and rod and not Policy.Done(rod,policy)then
-        local library=self:Module({"shared","modules","library","rods","enchants"},scope,token)
-        enchantDefinitions={}
-        local function project(name: string)
-            local definition=library.Enchants[name]
-            if definition then enchantDefinitions[name]={RelicGroup=definition.RelicGroup}end
-        end
-        for _,name in policy.primary do project(name)end
-        if policy.secondary~=""then project(policy.secondary)end
-        if Policy.PrimaryDone(rod,policy)and policy.secondary~=""and table.find(policy.relics,"Cosmic Relic")
-            and self.options.enchanting.collectCosmic
-            and not Policy.Choose(dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or{},policy,enchantDefinitions,true)then
-            local prompt=self.cosmicPrompt
-            if not(prompt and prompt.Parent and prompt.Enabled)and self.rt:Now()>=(self.nextCosmicScan or 0)then
-                prompt=Policy.FindCosmicPrompt(self.workspace)
-                self.cosmicPrompt=prompt
-                self.nextCosmicScan=self.rt:Now()+self.options.enchanting.retryInterval
+    if self.options.allowEnchanting then
+        for name,policy in self.options.enchanting.rods do
+            local rod=data.Rods[name]
+            if rod and(name~="Great Rod of Oscar"or self.options.enchanting.enchantOscar)and not Policy.Done(rod,policy)then
+                local library=self:Module({"shared","modules","library","rods","enchants"},scope,token)
+                enchantDefinitions=enchantDefinitions or{}
+                local function project(enchant: string)
+                    local definition=library.Enchants[enchant]
+                    if definition then enchantDefinitions[enchant]={RelicGroup=definition.RelicGroup}end
+                end
+                for _,enchant in policy.primary do project(enchant)end
+                if policy.secondary~=""then project(policy.secondary)end
+                if Policy.PrimaryDone(rod,policy)and policy.secondary~=""and table.find(policy.relics,"Cosmic Relic")
+                    and self.options.enchanting.collectCosmic
+                    and not Policy.Choose(dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or{},policy,enchantDefinitions,true)then
+                    local prompt=self.cosmicPrompt
+                    if not(prompt and prompt.Parent and prompt.Enabled)and self.rt:Now()>=(self.nextCosmicScan or 0)then
+                        prompt=Policy.FindCosmicPrompt(self.workspace)
+                        self.cosmicPrompt=prompt
+                        self.nextCosmicScan=self.rt:Now()+self.options.enchanting.retryInterval
+                    end
+                    cosmicPickupAvailable=cosmicPickupAvailable or(prompt~=nil and prompt.Parent~=nil and prompt.Enabled)
+                end
             end
-            cosmicPickupAvailable=prompt~=nil and prompt.Parent~=nil and prompt.Enabled
         end
     end
     -- Replion may update tables in place. Observations must be snapshots: purchase
     -- baselines and pre-action quest state cannot change while awaiting a result.
     return Tables.copy({ ready = true, alive = player.value.alive, level = equip.value.level or player.value.level or 0,
         money = equip.value.currency or player.value.currency or 0, rods = data.Rods, companions = companion.Owned or {},
-        companion = companion.Equipped, baits = baits, season = world.value.season or "", shards = sunstone.ShardsGiven or {},
+        companion = companion.Equipped, baits = baits, season = world.value.season or "", cycle=world.value.cycle, shards = sunstone.ShardsGiven or {},
         merlinProgress = sunstone.MerlinQuestProgress or 0, riftUsed = sunstone.LastPersonalRiftUsed or 0,
         xpBoostRemaining = boost, now = self.workspace:GetServerTimeNow(), quests = quests,
         selectedRod=equip.value.selectedRod,heldRod=equip.value.heldRod,selectedBait=equip.value.selectedBait,
@@ -7840,8 +7855,11 @@ function Quests.Tryhard(self: any,scope: any,token: any): any
     return {updated="RoRed quest"}
 end
 
-function Quests.Enchant(self: any,scope: any,token: any): any
-    return self.enchanting:Ensure("Tryhard Rod","Controlled",nil,scope,token)
+function Quests.Enchant(self: any,scope: any,token: any,rod: string?): any
+    local name=rod or "Tryhard Rod"
+    assert(name=="Tryhard Rod"or name=="Great Rod of Oscar","UNSUPPORTED_ENCHANT_ROD")
+    local policy=Policy.Get(self.client.options,name)
+    return self.enchanting:Ensure(name,policy.primary[1],policy.secondary,scope,token)
 end
 return Quests
 
@@ -7947,13 +7965,14 @@ function SaleBatch.Entity(model: any): any
     return{npc=model,uid=uid,attr=attributes,tags=model:GetTags(),voice=voice and voice.Value or 1,idle=idle}
 end
 -- Compatibility recovery above only undoes saved changes from older releases.
--- New sales use the merchant's ordinary SellAll contract without editing preferences.
+-- Price favourites are permanent; SellAll does not temporarily edit preferences.
 function SaleBatch.Sell(self: any,scope: any,token: any): any
     local c=self.client
     self:Recover(scope,token)
     local merchant=self.economy:Merchant(scope,token)
     local entity=SaleBatch.Entity(merchant)
     c:ApproachPrompt(merchant:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
+    self.economy:FavouriteExpensive(scope,token)
     local before=self:Snapshot(scope,token)
     local items,total={},0
     for id,item in before.inventory do
@@ -7997,6 +8016,7 @@ __modules["src/progression/Economy.luau"] = function()
 local Tasks=__require("src/core/Task.luau")
 local Settings=__require("src/progression/Settings.luau")
 local Sales=__require("src/progression/SalesPolicy.luau")
+local GameCall=__require("src/progression/GameCall.luau")
 local SaleBatch=__require("src/progression/SaleBatch.luau")
 local Economy={}
 Economy.__index=Economy
@@ -8033,6 +8053,43 @@ function Economy.Quote(self: any,item: any,context: any): any
         unitPrice=Sales.UnitPrice(item,definition,context.price)}
     return if Economy.saleCandidate(item,self.client.options,info)then info else nil
 end
+function Economy.FavouriteExpensive(self: any,scope: any,token: any,snapshot: any?): any
+    local c=self.client
+    local threshold=c.options.economy.favouriteFishAbove
+    if threshold<=0 then return{favourited=0}end
+    local s=snapshot or c:Observe(scope,token)
+    if s.ready==false or type(s.inventory)~="table"then return{favourited=0}end
+    local context=self:SaleContext(s,scope,token)
+    local function expensive(item: any,current: any): boolean
+        if not item or(item.sub and item.sub.Favourited)then return false end
+        local definition=context.fish[item.name]
+        if not Sales.IsFish(item,definition,definition and context.rarities[definition.Rarity])then return false end
+        context.price.currencyBonus=current.currencyBonus or 0
+        local price=Sales.UnitPrice(item,definition,context.price)
+        return price~=nil and price>threshold
+    end
+    local ids={}
+    for id,item in s.inventory do if expensive(item,s)then table.insert(ids,id)end end
+    table.sort(ids)
+    local marked=0
+    for _,id in ids do
+        assert(not token.Cancelled,"CANCELLED")
+        local current=c:Observe(scope,token)
+        if expensive(current.inventory[id],current)then
+            local remote=c:Net("Backpack/Favourite","RemoteEvent")
+            GameCall.call(c.env,remote.FireServer,remote,id,true)
+            c:Sleep(token,c.options.packets.requestInterval)
+            local confirmed=Tasks.waitUntil(c.rt,function()
+                local item=c:Observe(scope,token).inventory[id]
+                return item and item.sub and item.sub.Favourited==true
+            end,6,token)
+            assert(confirmed.ok,"EXPENSIVE_FISH_FAVOURITE_NOT_CONFIRMED: "..id)
+            marked+=1
+        end
+    end
+    -- These are permanent user-requested favourites, never a sale-restoration journal.
+    return{favourited=marked,threshold=threshold}
+end
 function Economy.Merchant(self: any,scope: any,token: any): any
     local c=self.client
     local function nearest(): any
@@ -8060,6 +8117,7 @@ function Economy.Sell(self: any,scope: any,token: any): any
     local c=self.client
     if not c.options.economy.sell then return{sold=0,reason="Sales disabled"}end
     if c.options.packets and c.options.packets.sales then return self.batch:Sell(scope,token)end
+    self:FavouriteExpensive(scope,token)
     local s=c:Observe(scope,token)
     local context=self:SaleContext(s,scope,token)
     local ids={}
@@ -9258,7 +9316,7 @@ function Controller.Execute(self: any,action: any,scope: any,token: any): any
     elseif id=="buyLucky"then return self.quests:BuyLucky(scope,token)
     elseif id=="oscar"then return self.quests:Oscar(scope,token)
     elseif id=="tryhard"then return self.quests:Tryhard(scope,token)
-    elseif id=="enchant"then return self.quests:Enchant(scope,token)
+    elseif id=="enchant"then return self.quests:Enchant(scope,token,action.params and action.params.rod)
     elseif id=="seasonalBait"then return self.economy:Seasonal(action.params.bait,scope,token)
     elseif id=="truffle"then return self.economy:Truffle(scope,token)
     elseif id=="sell"then return self.economy:Sell(scope,token)
@@ -9299,6 +9357,10 @@ function Controller.Start(self: any): boolean
                     self.economy:Recover(actionScope,token)
                 end
                 local s=self.client:Observe(actionScope,token)
+                if s.ready and s.alive and type(s.inventory)=="table"then
+                    self.status.task="favouriteFish"
+                    self.economy:FavouriteExpensive(actionScope,token,s)
+                end
                 s.retryBaitAt=self.retryBaitAt
                 s.retryBoostAt=self.retryBoostAt
                 local action=self:Plan(s)
