@@ -6114,7 +6114,8 @@ function Planner.Plan(snapshot: any,definitions: any,options: any,evaluate: Eval
     end
     local gain=profit[options.mode].HourlyItems-currentProfit[options.mode].HourlyItems
     local newPriority=false;for _,id in priorityIds do if not selected[id]then newPriority=true end end
-    if#remove>0 and gain<options.minImprovement and not newPriority then
+    local forcedRemoval=false;for _,id in remove do if not candidatesById[id]then forcedRemoval=true end end
+    if#remove>0 and gain<options.minImprovement and not newPriority and not forcedRemoval then
         add={};remove={};target=Tables.copy(snapshot.profile.FishIndex);targetSet=selected;profit=currentProfit;gain=0
     end
     local reserveIds=Tables.copy(target)
@@ -7229,7 +7230,7 @@ end
 function Policy.Done(record: any,policy: any): boolean
     return Policy.PrimaryDone(record,policy)and(policy.secondary==""or record.secondaryEnchant==policy.secondary)
 end
-function Policy.Choose(inventory: any,policy: any,definitions: any,secondary: boolean): (any,any,any,any)
+function Policy.Choose(inventory: any,policy: any,definitions: any,secondary: boolean,reservedIds: any?): (any,any,any,any)
     local targets=if secondary then {policy.secondary}else policy.primary
     for _,relic in policy.relics do
         local group=if relic=="Cosmic Relic"then "Cosmic"elseif relic=="Exalted Relic"then "Exalted"else "Default"
@@ -7238,7 +7239,7 @@ function Policy.Choose(inventory: any,policy: any,definitions: any,secondary: bo
             if definition and definition.RelicGroup==group and (if secondary then group=="Cosmic"else group~="Cosmic")then
                 for id,item in inventory do
                     local sub=item.sub or{}
-                    if item.name==relic and not sub.Favourited and (sub.Stack==nil or sub.Stack>0)
+                    if item.name==relic and not(reservedIds and reservedIds[id])and not sub.Favourited and (sub.Stack==nil or sub.Stack>0)
                         and(not sub.Enchant or sub.Enchant==desired)then return id,item,desired,relic end
                 end
             end
@@ -7269,7 +7270,7 @@ function Policy.CanProceed(snapshot: any,options: any,rod: string): (boolean,str
         local definition=definitions[name]
         if not definition or(if secondary then definition.RelicGroup~="Cosmic"else definition.RelicGroup=="Cosmic")then return true,nil end
     end
-    if Policy.Choose(snapshot.inventory or{},policy,definitions,secondary)then return true,nil end
+    if Policy.Choose(snapshot.inventory or{},policy,definitions,secondary,snapshot.aquariumReservedIds)then return true,nil end
     if secondary then
         if table.find(policy.relics,"Cosmic Relic")and options.enchanting.collectCosmic and snapshot.cosmicPickupAvailable then return true,nil end
         return false,"No usable Cosmic Relic for "..policy.secondary
@@ -7847,6 +7848,10 @@ function Client.Observe(self: any, scope: any, token: any): any
     local dc = self:Module({"client","legacyControllers","DataController"}, scope, token)
     local data = dc.PlayerDataReplicator.Data
     if type(data) ~= "table" or type(data.Rods) ~= "table" then return { ready = false, readError = "PlayerData is not loaded" } end
+    local aquariumReservedIds={}
+    for _,field in {"FishIndex","CosmeticFishIndex"}do
+        for _,id in data.PersonalAquarium and data.PersonalAquarium[field]or{}do aquariumReservedIds[id]=true end
+    end
     local baitFolder = self.sdk.Paths.stats(self.rt):FindFirstChild("bait")
     local baits = {}
     if baitFolder then for _, value in baitFolder:GetChildren() do
@@ -7901,7 +7906,7 @@ function Client.Observe(self: any, scope: any, token: any): any
                 if policy.secondary~=""then project(policy.secondary)end
                 if Policy.PrimaryDone(rod,policy)and policy.secondary~=""and table.find(policy.relics,"Cosmic Relic")
                     and self.options.enchanting.collectCosmic
-                    and not Policy.Choose(dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or{},policy,enchantDefinitions,true)then
+                    and not Policy.Choose(dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or{},policy,enchantDefinitions,true,aquariumReservedIds)then
                     local prompt=self.cosmicPrompt
                     if not(prompt and prompt.Parent and prompt.Enabled)and self.rt:Now()>=(self.nextCosmicScan or 0)then
                         prompt=Policy.FindCosmicPrompt(self.workspace)
@@ -7922,7 +7927,7 @@ function Client.Observe(self: any, scope: any, token: any): any
         xpBoostRemaining = boosts.XP, merlinBoosts=boosts, now = self.workspace:GetServerTimeNow(), quests = quests,
         selectedRod=equip.value.selectedRod,heldRod=equip.value.heldRod,selectedBait=equip.value.selectedBait,
         inventory = dc.InventoryReplicator.Data and dc.InventoryReplicator.Data.Inventory or {}, sunstone = sunstone,questStates=questStates,
-        enchantDefinitions=enchantDefinitions,cosmicPickupAvailable=cosmicPickupAvailable,
+        aquariumReservedIds=aquariumReservedIds,enchantDefinitions=enchantDefinitions,cosmicPickupAvailable=cosmicPickupAvailable,
         saleFilters=data.Settings and data.Settings.autosell,
         currencyBonus=Sales.CurrencyBonus(status._replicator.Data,self.workspace:GetServerTimeNow()),
         mineTokens=(self.sdk.Paths.stats(self.rt):FindFirstChild("minetokens")or{Value=0}).Value,
@@ -9054,10 +9059,23 @@ function Economy.Quote(self: any,item: any,context: any): any
         unitPrice=Sales.UnitPrice(item,definition,context.price)}
     return if Economy.saleCandidate(item,self.client.options,info)then info else nil
 end
+function Economy.FavouriteAquarium(self: any,scope: any,token: any): number
+    local c=self.client
+    if not c.options.aquarium or not c.options.aquarium.enabled or c.options.aquarium.dryRun then return 0 end
+    local current=c:Observe(scope,token);local ids={}
+    for id in current.aquariumReservedIds or{}do
+        local item=current.inventory and current.inventory[id]
+        if item and not(item.sub and item.sub.Favourited)then table.insert(ids,id)end
+    end
+    if#ids==0 then return 0 end
+    local reserved=c.sdk.PersonalAquarium:ReserveFish(ids,scope,token)
+    assert(reserved.ok,reserved.error and reserved.error.message)
+    return reserved.value.favourited
+end
 function Economy.FavouriteExpensive(self: any,scope: any,token: any,snapshot: any?): any
     local c=self.client
     local threshold=c.options.economy.favouriteFishAbove
-    if threshold<=0 then return{favourited=0}end
+    if threshold<=0 then return{favourited=0,aquariumFavourited=self:FavouriteAquarium(scope,token)}end
     local s=snapshot or c:Observe(scope,token)
     if s.ready==false or type(s.inventory)~="table"then return{favourited=0}end
     local context=self:SaleContext(s,scope,token)
@@ -9089,7 +9107,7 @@ function Economy.FavouriteExpensive(self: any,scope: any,token: any,snapshot: an
         end
     end
     -- These are permanent user-requested favourites, never a sale-restoration journal.
-    return{favourited=marked,threshold=threshold}
+    return{favourited=marked,threshold=threshold,aquariumFavourited=self:FavouriteAquarium(scope,token)}
 end
 function Economy.Merchant(self: any,scope: any,token: any): any
     local c=self.client
@@ -9669,11 +9687,11 @@ local Policy=__require("src/progression/EnchantPolicy.luau")
 local Enchanting={}
 Enchanting.__index=Enchanting
 function Enchanting.new(client: any,dialogue: any): any return setmetatable({client=client,dialogue=dialogue},Enchanting)end
-local function findAdmin(inventory: any): any
+local function findAdmin(inventory: any,reservedIds: any?): any
     for id,item in inventory do
         -- This item is favourited by default in the live catalog. Only the
         -- explicit Admin/Tryhard opt-in permits spending this category.
-        if item.name=="Admin Relic"then return id end
+        if item.name=="Admin Relic"and not(reservedIds and reservedIds[id])then return id end
     end
     return nil
 end
@@ -9809,7 +9827,7 @@ function Enchanting.AdminTryhard(self: any,rod: string,scope: any,token: any): a
     assert(rod=="Flimsy Rod","ADMIN_RELIC_TARGET_NOT_SUPPORTED")
     local s=c:Observe(scope,token)
     if s.rods[rod]and s.rods[rod].secondaryEnchant=="Tryhard"then return{alreadyEnchanted=true}end
-    local id=assert(findAdmin(s.inventory),"ADMIN_RELIC_NOT_OWNED")
+    local id=assert(findAdmin(s.inventory,s.aquariumReservedIds),"ADMIN_RELIC_NOT_OWNED")
     local function menu(): any
         local gui=c.player:FindFirstChild("PlayerGui")
         local hud=gui and gui:FindFirstChild("hud")
@@ -9819,6 +9837,10 @@ function Enchanting.AdminTryhard(self: any,rod: string,scope: any,token: any): a
     local existing=menu()
     assert(not(existing and existing.Visible),"ADMIN_ENCHANT_MENU_ALREADY_OPEN")
     c:EquipRod(rod,scope,token)
+    local current=c:Observe(scope,token);local currentItem=current.inventory[id]
+    if not currentItem or(current.aquariumReservedIds and current.aquariumReservedIds[id])then
+        return{waiting=(c.options.enchanting or Settings.Defaults.enchanting).retryInterval,reason="Relic became favourite or reserved for aquarium; replan"}
+    end
     c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
     local equipped=Tasks.waitUntil(c.rt,function()
         return c:Module({"client","legacyControllers","InventoryController"},scope,token).EquippedItemId==id
@@ -9929,10 +9951,10 @@ function Enchanting.Ensure(self: any,rod: string,primary: string,secondary: stri
         assert(definition,"UNKNOWN_ENCHANT: "..name)
         assert((if secondaryNeeded then definition.RelicGroup=="Cosmic"else definition.RelicGroup~="Cosmic"),"ENCHANT_SLOT_MISMATCH: "..name)
     end
-    local id,item,desired,relic=Policy.Choose(s.inventory,policy,library.Enchants,secondaryNeeded)
+    local id,item,desired,relic=Policy.Choose(s.inventory,policy,library.Enchants,secondaryNeeded,s.aquariumReservedIds)
     if not id then
         if secondaryNeeded then
-            if rod=="Flimsy Rod"and policy.secondary=="Tryhard"and c.options.allowAdminRelicForTryhard and findAdmin(s.inventory)then return self:AdminTryhard(rod,scope,token)end
+            if rod=="Flimsy Rod"and policy.secondary=="Tryhard"and c.options.allowAdminRelicForTryhard and findAdmin(s.inventory,s.aquariumReservedIds)then return self:AdminTryhard(rod,scope,token)end
             if table.find(policy.relics,"Cosmic Relic")then return self:Cosmic(scope,token)end
         else
             for _,name in policy.primary do
@@ -9946,6 +9968,10 @@ function Enchanting.Ensure(self: any,rod: string,primary: string,secondary: stri
     local core=self:Altar(scope,token)
     c:Move(core.Position+c.env.Vector3.new(0,0,5),scope,token)
     c:EquipRod(rod,scope,token)
+    local liveState=c:Observe(scope,token);local liveItem=liveState.inventory[id]
+    if not liveItem or(liveItem.sub and liveItem.sub.Favourited)or(liveState.aquariumReservedIds and liveState.aquariumReservedIds[id])then
+        return{waiting=configuration.retryInterval,reason="Relic became favourite or reserved for aquarium; replan"}
+    end
     c:Net("Backpack/Equip","RemoteEvent"):FireServer(id)
     local held=Tasks.waitUntil(c.rt,function()
         local inv=c:Module({"client","legacyControllers","InventoryController"},scope,token)
@@ -10318,9 +10344,13 @@ end
 function Service.Plan(self: any,scope: any,token: any): any
     local c=self.client;local a=self.api;local o=c.options.aquarium
     local s=unwrap(a:Get(scope,token));local names={};local seen={};local reserved={}
+    local ledger=unwrap(a:GetLedger(scope,token));local enchantRelics={}
+    if c.options.allowEnchanting then for _,policy in c.options.enchanting.rods do
+        for _,name in policy.relics do enchantRelics[name]=true end
+    end end
     for id,item in s.inventory do
         if not seen[item.name]then seen[item.name]=true;table.insert(names,item.name)end
-        if item.name:find("Relic",1,true)and not(item.sub and item.sub.Favourited)then reserved[id]=true end
+        if enchantRelics[item.name]and(not(item.sub and item.sub.Favourited)or ledger.autoFavourites and ledger.autoFavourites[id]==false)then reserved[id]=true end
     end
     local info=unwrap(a:GetFishInfo(names,scope,token))
     local plan=unwrap(a:Plan(o,reserved,scope,token,info))
