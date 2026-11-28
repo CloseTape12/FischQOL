@@ -8272,6 +8272,34 @@ function Purchases.Confirm(self: any,item: string,price: number?,scope: any,toke
     GameCall.call(c.env,fire,confirm.Activated)
     c:Sleep(token,0.7)
 end
+function Purchases.ClosePurchasePrompt(self: any,name: string)
+    local c=self.client
+    local gui=c.player:FindFirstChild("PlayerGui")
+    local over=gui and gui:FindFirstChild("over")
+    local prompt=over and over:FindFirstChild("prompt")
+    local question=prompt and prompt:FindFirstChild("question")
+    local deny=prompt and prompt:FindFirstChild("deny")
+    if question and question:IsA("TextLabel")and question.Text:find("["..name.."]",1,true)
+        and deny and deny:IsA("GuiButton")then GameCall.signal(c.env,deny.Activated)end
+end
+function Purchases.PreparePacketPurchase(self: any,name: string,kind: string,target: any,scope: any,token: any): any
+    local c=self.client
+    local event=c.rs.events:FindFirstChild("prompt")
+    assert(event and(event:IsA("RemoteEvent")or event:IsA("UnreliableRemoteEvent")),"PURCHASE_PROMPT_REMOTE_UNAVAILABLE")
+    local work=scope:Child()
+    local packet: any=nil
+    work:Connect(event.OnClientEvent,function(item: any,price: any,category: any,origin: any)
+        if item==name and category==kind then packet={name=item,price=price,kind=category,origin=origin}end
+    end)
+    scope:Add(function()self:ClosePurchasePrompt(name)end)
+    -- The shop prompt establishes the server-side purchase context. A bare
+    -- purchase packet can otherwise be silently ignored without charging money.
+    c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
+    local received=Tasks.waitUntil(c.rt,function()return packet end,6,token)
+    work:Destroy()
+    assert(received.ok,"PURCHASE_SHOP_HANDSHAKE_NOT_CONFIRMED: "..name)
+    return received.value
+end
 function Purchases.Buy(self: any,name: string,region: string,price: number,scope: any,token: any,reserve: number?,amount: number?)
     local c=self.client
     local quantity=amount or 1
@@ -8279,6 +8307,9 @@ function Purchases.Buy(self: any,name: string,region: string,price: number,scope
     assert(quantity==1 or name=="Coral Geode","BULK_PURCHASE_ITEM_NOT_SUPPORTED")
     local total=price*quantity
     local before=c:Observe(scope,token)
+    if c.transactions.data and c.transactions.data.pending then
+        assert(c.transactions:Reconcile(before),"TRANSACTION_UNCERTAIN: "..tostring(c.transactions.data.pending and c.transactions.data.pending.kind).."; review before repeating a purchase")
+    end
     assert(before.money>=total+(if reserve~=nil then reserve else c.options.reserveCoins),"INSUFFICIENT_CURRENCY: reserve protected")
     if name=="Great Rod of Oscar"then Amulet.Equip(c,scope,token)end
     local function findTarget(): any
@@ -8334,7 +8365,7 @@ function Purchases.Buy(self: any,name: string,region: string,price: number,scope
             return table.pack((canPurchase :: any)(c.player,kind,name))
         end)
         assert(eligibility[1]==true,"PURCHASE_NOT_ALLOWED: "..tostring(eligibility[2]))
-        c:ApproachPrompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token)
+        local shop=self:PreparePacketPurchase(name,kind,target,scope,token)
         if name=="Great Rod of Oscar"then assert(Amulet.IsEquipped(c),"OSCAR_AMULET_NOT_EQUIPPED")end
         local remote=c.rs.events:FindFirstChild("purchase")
         assert(remote and(remote:IsA("RemoteEvent")or remote:IsA("UnreliableRemoteEvent")),"PURCHASE_REMOTE_UNAVAILABLE")
@@ -8349,7 +8380,7 @@ function Purchases.Buy(self: any,name: string,region: string,price: number,scope
         assert(not token.Cancelled,"CANCELLED")
         c.transactions:Begin({kind="purchase",name=name,price=total,amount=quantity,
             count=Purchases.count(before.inventory,name),owned=before.rods[name]~=nil},before)
-        GameCall.call(c.env,remote.FireServer,remote,name,kind,nil,quantity)
+        GameCall.call(c.env,remote.FireServer,remote,name,kind,shop.origin,quantity)
     else
         c:Prompt(target:FindFirstChildWhichIsA("ProximityPrompt",true),scope,token,true)
         self:Confirm(name,total,scope,token,function()
@@ -8365,6 +8396,7 @@ function Purchases.Buy(self: any,name: string,region: string,price: number,scope
     end,8,token)
     assert(confirmed.ok,"PURCHASE_NOT_CONFIRMED: "..name)
     c.transactions:Complete()
+    if packetMode then self:ClosePurchasePrompt(name)end
 end
 local function geode(inventory: any): (any,any)
     for id,item in inventory do
